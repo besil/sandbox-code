@@ -127,14 +127,14 @@ def cmd_run(args) -> int:
         )
 
     if getattr(args, "no_wait", False):
-        result = _run(workspace, "up", "-d")
+        result = _run(workspace, "up", "-d", "--remove-orphans")
         if result.returncode != 0:
             _show_logs(workspace)
             raise helpers.SandboxError("docker compose up failed.")
         print_connection(workspace, env)
         return 0
 
-    result = _run(workspace, "up", "-d", "--wait")
+    result = _run(workspace, "up", "-d", "--wait", "--remove-orphans")
     if result.returncode != 0:
         _show_logs(workspace)
         raise helpers.SandboxError(

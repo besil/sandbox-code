@@ -57,7 +57,7 @@ sandbox-code -> sandbox-code.py -> sandboxcode.cli
 |---|---|
 | `init` | Generates project files; refuses overwrite without `--force` |
 | `build` | Image build, auxiliary image pulls, Compose validation; no start |
-| `run` | Detached start + health wait; `--foreground`, `--no-wait`, `--timeout` |
+| `run` | Detached start + health wait + `--remove-orphans`; `--foreground`, `--no-wait`, `--timeout` |
 | `stop` | `docker compose stop`; `--down` removes containers |
 | `logs` | `-f`, `--tail`, `--service` |
 | `status` | Compose state, `/api/info` health, URL, password, allowlist size |

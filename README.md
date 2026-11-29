@@ -48,7 +48,7 @@ Or open the web UI in a browser and authenticate with the password.
 |---|---|
 | `init` | Generate `.sandbox-code/docker-compose.yml`, `.env`, and `entrypoint.sh` |
 | `build` | Build the image, pull isolated-mode images, validate the Compose file |
-| `run` | Start the stack detached and wait for health (default command) |
+| `run` | Start the stack detached, wait for health, and remove orphan containers (default command) |
 | `stop` | Stop the stack; `--down` removes the containers |
 | `logs` | Stream logs; `-f` follows, `--tail N`, `--service NAME` |
 | `status` | Show container state, health, URLs, password, allowlist size |

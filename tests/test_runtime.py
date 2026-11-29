@@ -83,6 +83,7 @@ class RuntimeTests(unittest.TestCase):
         self.assertIn("Server:", output)
         self.assertIn("Password:  secret", output)
         self.assertIn("Client:", output)
+        self.assertIn("--remove-orphans", fake.call_args.args)
 
     def test_default_password_warning(self):
         values = helpers.read_env(helpers.env_path(self.project))
@@ -102,6 +103,7 @@ class RuntimeTests(unittest.TestCase):
                 mock.patch("sandboxcode.runtime.helpers.wait_for_health", return_value=(True, {})), \
                 contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(runtime.cmd_run(make_args(self.project)), 0)
+        self.assertIn("--remove-orphans", fake.call_args.args)
 
     def test_run_health_failure_raises(self):
         fake = mock.Mock(return_value=result(0))
