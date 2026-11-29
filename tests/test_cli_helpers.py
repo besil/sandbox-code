@@ -1,0 +1,130 @@
+from __future__ import annotations
+
+import os
+import pathlib
+import socket
+import tempfile
+import unittest
+from unittest import mock
+
+from sandboxcode import constants, helpers
+
+
+class ProjectRootTests(unittest.TestCase):
+    def test_refuses_home_and_ancestors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = pathlib.Path(tmp) / "home"
+            project = home / "project"
+            project.mkdir(parents=True)
+            with self.assertRaises(helpers.SandboxError):
+                helpers.project_root(str(home), home=home)
+            with self.assertRaises(helpers.SandboxError):
+                helpers.project_root(str(home.parent), home=home)
+            self.assertEqual(helpers.project_root(str(project), home=home), project.resolve())
+
+    def test_force_overrides_refusal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = pathlib.Path(tmp) / "home"
+            home.mkdir()
+            self.assertEqual(
+                helpers.project_root(str(home), force=True, home=home),
+                home.resolve(),
+            )
+
+
+class IdentityTests(unittest.TestCase):
+    def test_names_and_hash(self):
+        workspace = pathlib.Path("/tmp/My Project")
+        self.assertEqual(helpers.slugify("My Project"), "my-project")
+        self.assertTrue(helpers.compose_project_name(workspace).startswith("sandbox-code-my-project-"))
+        self.assertEqual(
+            helpers.container_name(workspace),
+            helpers.compose_project_name(workspace),
+        )
+        self.assertEqual(len(helpers.workspace_hash(workspace)), 16)
+
+    def test_unusual_folder_falls_back_to_hash(self):
+        workspace = pathlib.Path("/tmp/---")
+        self.assertTrue(helpers.compose_project_name(workspace).startswith("sandbox-code-"))
+
+
+class EnvTests(unittest.TestCase):
+    def test_roundtrip_and_permissions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / ".env"
+            helpers.write_env(path, {"A": "1", "B": "hello world", "C": 'a"b'})
+            self.assertEqual(helpers.read_env(path)["B"], "hello world")
+            self.assertEqual(helpers.read_env(path)["C"], 'a"b')
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def test_refresh_api_keys(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / ".env"
+            helpers.write_env(path, {"OPENAI_API_KEY": "old", "KEEP": "yes"})
+            with mock.patch.dict(os.environ, {"OPENAI_API_KEY": "new"}, clear=False):
+                helpers.refresh_api_keys(path)
+            values = helpers.read_env(path)
+            self.assertEqual(values["OPENAI_API_KEY"], "new")
+            self.assertEqual(values["KEEP"], "yes")
+            with mock.patch.dict(os.environ, {}, clear=True):
+                helpers.refresh_api_keys(path)
+            self.assertNotIn("OPENAI_API_KEY", helpers.read_env(path))
+
+
+class AddressTests(unittest.TestCase):
+    def test_parse_bind(self):
+        self.assertEqual(helpers.parse_bind("localhost"), "127.0.0.1")
+        self.assertEqual(helpers.parse_bind("127.0.0.1"), "127.0.0.1")
+        self.assertEqual(helpers.parse_bind("0.0.0.0"), "0.0.0.0")
+        self.assertEqual(helpers.parse_bind("192.0.2.10"), "192.0.2.10")
+
+    def test_connection_urls_for_loopback(self):
+        self.assertEqual(helpers.connection_urls("127.0.0.1", 4096), ["http://127.0.0.1:4096"])
+
+    def test_connection_urls_for_all_interfaces(self):
+        urls = helpers.connection_urls("0.0.0.0", 4096)
+        self.assertIn("http://127.0.0.1:4096", urls)
+
+    def test_port_available(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+            self.assertFalse(helpers.port_available(port))
+        self.assertTrue(helpers.port_available(port))
+
+    def test_gateway_mode_parsing(self):
+        with mock.patch.object(helpers, "docker_server_version", return_value="29.1.0"):
+            self.assertTrue(helpers.gateway_mode_supported())
+        with mock.patch.object(helpers, "docker_server_version", return_value="28.5.0"):
+            self.assertFalse(helpers.gateway_mode_supported())
+        with mock.patch.object(helpers, "docker_server_version", return_value=None):
+            self.assertFalse(helpers.gateway_mode_supported())
+
+
+class AllowlistTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = pathlib.Path(self.tmp.name)
+        self.patch = mock.patch.object(constants, "SERVE_ROOT", self.root / "serve")
+        self.patch.start()
+        self.addCleanup(self.patch.stop)
+
+    def test_domains_and_squid(self):
+        workspace = self.root / "project"
+        workspace.mkdir()
+        self.assertEqual(helpers.normalise_domain("https://API.Example.com/path"), "api.example.com")
+        helpers.write_allowlist(workspace, ["api.example.com", ".openai.com", "api.example.com"])
+        self.assertEqual(helpers.read_allowlist(workspace), ["api.example.com", ".openai.com"])
+        conf = helpers.squid_conf_path(workspace).read_text()
+        self.assertIn("acl allowed dstdomain api.example.com .openai.com", conf)
+        self.assertIn("http_access deny all", conf)
+
+    def test_empty_squid_config(self):
+        conf = helpers.render_squid_conf([])
+        self.assertNotIn("acl allowed", conf)
+        self.assertIn("http_access deny all", conf)
+
+
+if __name__ == "__main__":
+    unittest.main()

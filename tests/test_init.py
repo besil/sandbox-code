@@ -1,0 +1,239 @@
+from __future__ import annotations
+
+import argparse
+import contextlib
+import io
+import pathlib
+import socket
+import tempfile
+import unittest
+from unittest import mock
+
+from sandboxcode import constants, helpers, init_cmd
+
+
+def free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def make_args(workspace: pathlib.Path, **overrides):
+    values = dict(
+        workspace=str(workspace),
+        force=False,
+        ssh=False,
+        github=False,
+        isolated=False,
+        port=None,
+        bind="127.0.0.1",
+        password=None,
+        openspec=False,
+        no_git=False,
+        no_init=False,
+        init_template=False,
+        memory=None,
+        cpus=None,
+        pids_limit=None,
+        allow=None,
+        config_ro=False,
+        data_dir=None,
+        config_dir=None,
+        image="sandbox-code:latest",
+        opencode_version="latest",
+        openspec_version="latest",
+    )
+    values.update(overrides)
+    return argparse.Namespace(**values)
+
+
+class InitTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = pathlib.Path(self.tmp.name)
+        self.project = self.root / "project"
+        self.project.mkdir()
+        self.config = self.root / "config"
+        self.data = self.root / "data"
+        self.serve = self.root / "serve"
+        self.patch_serve = mock.patch.object(constants, "SERVE_ROOT", self.serve)
+        self.patch_serve.start()
+        self.addCleanup(self.patch_serve.stop)
+
+    def args(self, **overrides):
+        base = dict(
+            port=free_port(),
+            config_dir=str(self.config),
+            data_dir=str(self.data),
+        )
+        base.update(overrides)
+        return make_args(self.project, **base)
+
+    def test_default_init_writes_files(self):
+        self.assertEqual(init_cmd.run(self.args()), 0)
+        self.assertTrue(helpers.compose_path(self.project).is_file())
+        self.assertTrue(helpers.env_path(self.project).is_file())
+        self.assertTrue(helpers.entrypoint_path(self.project).is_file())
+
+        compose = helpers.compose_path(self.project).read_text()
+        self.assertIn('target: "/workspace"', compose)
+        self.assertIn('source: ".."', compose)
+        self.assertIn('target: "/workspace/.sandbox-code"', compose)
+        self.assertIn('source: "."', compose)
+        self.assertIn("healthcheck:", compose)
+        self.assertNotIn("egress-proxy", compose)
+
+        env = helpers.env_path(self.project)
+        self.assertEqual(env.stat().st_mode & 0o777, 0o600)
+        values = helpers.read_env(env)
+        self.assertEqual(values["OPENCODE_PASSWORD"], constants.DEFAULT_PASSWORD)
+        self.assertEqual(values["SANDBOX_ISOLATED"], "0")
+
+        entrypoint = helpers.entrypoint_path(self.project).read_text()
+        self.assertIn("exec opencode serve", entrypoint)
+        self.assertNotIn("npm install -g @fission-ai/openspec", entrypoint)
+        self.assertIn(".sandbox-code/sandbox-init.sh", entrypoint)
+        self.assertTrue(helpers.init_script_path(self.project).is_file())
+
+        gitignore = (self.project / ".gitignore").read_text()
+        self.assertIn(".sandbox-code/*", gitignore)
+        self.assertIn("!.sandbox-code/sandbox-init.sh", gitignore)
+
+    def test_default_password_warning(self):
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            self.assertEqual(init_cmd.run(self.args()), 0)
+        self.assertIn("default password", stderr.getvalue())
+
+    def test_password_override(self):
+        self.assertEqual(init_cmd.run(self.args(password="custom-secret")), 0)
+        values = helpers.read_env(helpers.env_path(self.project))
+        self.assertEqual(values["OPENCODE_PASSWORD"], "custom-secret")
+
+    def test_reinit_requires_force(self):
+        self.assertEqual(init_cmd.run(self.args()), 0)
+        with self.assertRaises(helpers.SandboxError):
+            init_cmd.run(self.args())
+
+    def test_reinit_preserves_password(self):
+        self.assertEqual(init_cmd.run(self.args()), 0)
+        password = helpers.read_env(helpers.env_path(self.project))["OPENCODE_PASSWORD"]
+        self.assertEqual(init_cmd.run(self.args(force=True)), 0)
+        self.assertEqual(
+            helpers.read_env(helpers.env_path(self.project))["OPENCODE_PASSWORD"],
+            password,
+        )
+
+    def test_port_in_use_rejected(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+            with self.assertRaises(helpers.SandboxError):
+                init_cmd.run(self.args(port=port))
+
+    def test_ssh_and_github_mounts(self):
+        ssh = self.root / "ssh"
+        gh = self.root / "gh"
+        ssh.mkdir()
+        gh.mkdir()
+        with mock.patch.object(constants, "SSH_DIR", ssh), \
+                mock.patch.object(constants, "GH_DIR", gh):
+            self.assertEqual(init_cmd.run(self.args(ssh=True, github=True)), 0)
+        compose = helpers.compose_path(self.project).read_text()
+        self.assertIn('target: "/home/ubuntu/.ssh"', compose)
+        self.assertIn('read_only: true', compose)
+        self.assertIn('target: "/home/ubuntu/.config/gh"', compose)
+
+    def test_missing_ssh_warns_without_mount(self):
+        missing = self.root / "missing-ssh"
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with mock.patch.object(constants, "SSH_DIR", missing), \
+                contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            self.assertEqual(init_cmd.run(self.args(ssh=True)), 0)
+        self.assertIn("skipping the SSH mount", stderr.getvalue())
+        self.assertNotIn('target: "/home/ubuntu/.ssh"', helpers.compose_path(self.project).read_text())
+
+    def test_init_script_created_by_default(self):
+        self.assertEqual(init_cmd.run(self.args()), 0)
+        self.assertTrue(helpers.init_script_path(self.project).is_file())
+
+    def test_no_init_does_not_create_script(self):
+        self.assertEqual(init_cmd.run(self.args(no_init=True)), 0)
+        self.assertFalse(helpers.init_script_path(self.project).exists())
+
+    def test_existing_init_script_preserved(self):
+        helpers.sb_dir(self.project).mkdir(parents=True, exist_ok=True)
+        script = helpers.init_script_path(self.project)
+        script.write_text("# custom\n")
+        self.assertEqual(init_cmd.run(self.args()), 0)
+        self.assertEqual(script.read_text(), "# custom\n")
+
+    def test_no_git_hides_repository(self):
+        with mock.patch.object(constants, "GITMIRROR_DIR", self.root / "mirrors"):
+            self.assertEqual(init_cmd.run(self.args(no_git=True)), 0)
+        compose = helpers.compose_path(self.project).read_text()
+        self.assertIn("/workspace/.git", compose)
+
+    def test_config_is_not_overwritten(self):
+        self.config.mkdir(parents=True)
+        existing = self.config / "opencode.jsonc"
+        existing.write_text('{"custom": true}\n')
+        self.assertEqual(init_cmd.run(self.args()), 0)
+        self.assertEqual(existing.read_text(), '{"custom": true}\n')
+
+    def test_env_flags(self):
+        self.assertEqual(init_cmd.run(self.args(openspec=True, no_init=True)), 0)
+        values = helpers.read_env(helpers.env_path(self.project))
+        self.assertEqual(values["SANDBOX_OPENSPEC"], "1")
+        self.assertEqual(values["SANDBOX_NO_INIT"], "1")
+
+    def test_isolated_compose(self):
+        with mock.patch.object(helpers, "gateway_mode_supported", return_value=True):
+            self.assertEqual(init_cmd.run(self.args(
+                isolated=True,
+                allow=["api.example.com"],
+            )), 0)
+        compose = helpers.compose_path(self.project).read_text()
+        self.assertIn("egress-proxy:", compose)
+        self.assertIn("port-forward:", compose)
+        self.assertIn("internal: true", compose)
+        self.assertIn('gateway_mode_ipv4: "isolated"', compose)
+        opencode_section = compose.split("  egress-proxy:")[0]
+        self.assertNotIn("ports:", opencode_section)
+        self.assertTrue(helpers.squid_conf_path(self.project).is_file())
+        self.assertEqual(helpers.squid_conf_path(self.project).parent, helpers.sb_dir(self.project))
+        self.assertIn("api.example.com", helpers.squid_conf_path(self.project).read_text())
+
+    def test_isolated_fallback_warning(self):
+        stderr = io.StringIO()
+        with mock.patch.object(helpers, "gateway_mode_supported", return_value=False), \
+                contextlib.redirect_stderr(stderr):
+            self.assertEqual(init_cmd.run(self.args(isolated=True)), 0)
+        self.assertIn("Docker 29+ is not available", stderr.getvalue())
+        self.assertNotIn(
+            "gateway_mode_ipv4",
+            helpers.compose_path(self.project).read_text(),
+        )
+        self.assertIn("egress allowlist is empty", stderr.getvalue())
+
+    def test_allow_update_touches_only_allowlist(self):
+        with mock.patch.object(helpers, "gateway_mode_supported", return_value=True):
+            self.assertEqual(init_cmd.run(self.args(
+                isolated=True,
+                allow=["a.example.com"],
+            )), 0)
+        compose_before = helpers.compose_path(self.project).read_bytes()
+        env_before = helpers.env_path(self.project).read_bytes()
+        self.assertEqual(init_cmd.run(self.args(allow=["b.example.com"])), 0)
+        self.assertEqual(helpers.compose_path(self.project).read_bytes(), compose_before)
+        self.assertEqual(helpers.env_path(self.project).read_bytes(), env_before)
+        self.assertEqual(
+            helpers.read_allowlist(self.project),
+            ["a.example.com", "b.example.com"],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

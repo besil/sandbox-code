@@ -1,0 +1,188 @@
+from __future__ import annotations
+
+import argparse
+import sys
+
+from . import constants, helpers, init_cmd, runtime
+
+
+def _add_workspace(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "-w", "--workspace", default=None,
+        help="Project directory (default: current directory)",
+    )
+
+
+def _add_init_args(parser: argparse.ArgumentParser) -> None:
+    _add_workspace(parser)
+    parser.add_argument(
+        "--force", action="store_true",
+        help="Overwrite generated files and allow a refused project root",
+    )
+    parser.add_argument(
+        "--ssh", action="store_true",
+        help="Mount ~/.ssh read-only. SECURITY: exposes SSH private keys to the agent",
+    )
+    parser.add_argument(
+        "--github", action="store_true",
+        help="Mount ~/.ssh read-only and ~/.config/gh writable. SECURITY: exposes GitHub credentials",
+    )
+    parser.add_argument(
+        "--isolated", action="store_true",
+        help="Use the internal network with a Squid egress allowlist and port-forwarder",
+    )
+    parser.add_argument(
+        "--port", type=int, default=None,
+        help=f"Host port to publish (default: {constants.DEFAULT_PORT})",
+    )
+    parser.add_argument(
+        "--bind", default=None,
+        help="Host bind address: 0.0.0.0, 127.0.0.1, lan, tailscale, or an IPv4 address",
+    )
+    parser.add_argument(
+        "--password", default=None,
+        help="OpenCode server password (default: sandbox-code)",
+    )
+    parser.add_argument(
+        "--openspec", action="store_true",
+        help="Run 'openspec init --tools opencode' once on the first start",
+    )
+    parser.add_argument(
+        "--no-git", action="store_true",
+        help="Hide the real .git behind a disposable per-project repository",
+    )
+    parser.add_argument(
+        "--no-init", action="store_true",
+        help="Do not create or run .sandbox-code/sandbox-init.sh",
+    )
+    parser.add_argument(
+        "--init-template", action="store_true",
+        help="Compatibility flag; init creates the sandbox-init.sh template automatically",
+    )
+    parser.add_argument(
+        "--memory", default=None,
+        help="Container memory limit (for example 8g)",
+    )
+    parser.add_argument(
+        "--cpus", default=None,
+        help="Container CPU limit (for example 4)",
+    )
+    parser.add_argument(
+        "--pids-limit", type=int, default=None,
+        help="Container PID limit",
+    )
+    parser.add_argument(
+        "--allow", action="append", default=None, metavar="DOMAIN",
+        help="Add a domain to the isolated egress allowlist (repeatable)",
+    )
+    parser.add_argument(
+        "--config-ro", action="store_true",
+        help="Mount the shared OpenCode config read-only",
+    )
+    parser.add_argument(
+        "--data-dir", default=None,
+        help="Per-project OpenCode data directory",
+    )
+    parser.add_argument(
+        "--config-dir", default=None,
+        help="Shared OpenCode config directory",
+    )
+    parser.add_argument(
+        "--image", default="sandbox-code:latest",
+        help="Sandbox image tag (default: sandbox-code:latest)",
+    )
+    parser.add_argument(
+        "--opencode-version", default="latest",
+        help="OpenCode version to install when building the image",
+    )
+    parser.add_argument(
+        "--openspec-version", default="latest",
+        help="OpenSpec version to install when building the image",
+    )
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="sandbox-code",
+        description="Run OpenCode as an isolated, per-project Docker Compose server.",
+    )
+    sub = parser.add_subparsers(dest="command", metavar="<command>")
+
+    init_parser = sub.add_parser("init", help="Generate .sandbox-code/docker-compose.yml")
+    _add_init_args(init_parser)
+
+    build_parser = sub.add_parser("build", help="Build images and validate the Compose stack")
+    _add_workspace(build_parser)
+    build_parser.add_argument("--no-cache", action="store_true", help="Rebuild without layer cache")
+
+    run_parser = sub.add_parser("run", help="Start the OpenCode server (detached)")
+    _add_workspace(run_parser)
+    run_parser.add_argument("--foreground", "-f", action="store_true", help="Follow logs after startup")
+    run_parser.add_argument("--no-wait", action="store_true", help="Return without waiting for health")
+    run_parser.add_argument(
+        "--timeout", type=int, default=300,
+        help="Seconds to wait for /api/info (default: 300)",
+    )
+
+    stop_parser = sub.add_parser("stop", help="Stop the Compose stack")
+    _add_workspace(stop_parser)
+    stop_parser.add_argument("--down", action="store_true", help="Remove containers instead of stopping them")
+
+    logs_parser = sub.add_parser("logs", help="Stream Compose logs")
+    _add_workspace(logs_parser)
+    logs_parser.add_argument("-f", "--follow", action="store_true", help="Follow log output")
+    logs_parser.add_argument("--tail", type=int, default=None, help="Number of lines to show")
+    logs_parser.add_argument("--service", default=None, help="Limit to one service")
+
+    status_parser = sub.add_parser("status", help="Show server health and connection details")
+    _add_workspace(status_parser)
+
+    clean_parser = sub.add_parser("clean", help="Remove the stack and generated files")
+    _add_workspace(clean_parser)
+    clean_parser.add_argument(
+        "--purge-data", action="store_true",
+        help="Also delete the per-project OpenCode data directory",
+    )
+
+    reset_parser = sub.add_parser("reset", help="Delete all global sandbox-code state")
+    reset_parser.add_argument("--yes", action="store_true", help="Skip the confirmation prompt")
+
+    version_parser = sub.add_parser("version", help="Print image OpenCode and OpenSpec versions")
+    version_parser.add_argument(
+        "--image", default="sandbox-code:latest",
+        help="Sandbox image tag (default: sandbox-code:latest)",
+    )
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args_in = list(sys.argv[1:] if argv is None else argv)
+    if not args_in or (args_in[0].startswith("-") and args_in[0] not in ("-h", "--help")):
+        args_in = ["run", *args_in]
+
+    parser = build_parser()
+    args = parser.parse_args(args_in)
+
+    handlers = {
+        "init": init_cmd.run,
+        "build": runtime.cmd_build,
+        "run": runtime.cmd_run,
+        "stop": runtime.cmd_stop,
+        "logs": runtime.cmd_logs,
+        "status": runtime.cmd_status,
+        "clean": runtime.cmd_clean,
+        "reset": runtime.cmd_reset,
+        "version": runtime.cmd_version,
+    }
+    handler = handlers.get(args.command)
+    if handler is None:
+        parser.error(f"unknown command: {args.command}")
+
+    try:
+        return int(handler(args) or 0)
+    except helpers.SandboxError as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130

@@ -14,5 +14,10 @@
   },
   "plugins": [
     "opencode-2-openspec-plugin"
+  ],
+  "permissions": [
+    { "action": "read", "resource": "*.env", "effect": "allow" },
+    { "action": "read", "resource": "*.env.*", "effect": "allow" },
+    { "action": "question", "resource": "*", "effect": "deny" }
   ]
 }

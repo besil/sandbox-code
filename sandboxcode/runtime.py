@@ -1,0 +1,297 @@
+from __future__ import annotations
+
+import pathlib
+import shlex
+import shutil
+import subprocess
+import sys
+
+from . import constants, helpers
+
+
+def _require_initialized(workspace: pathlib.Path) -> None:
+    if not helpers.is_initialized(workspace):
+        raise helpers.SandboxError(
+            f"No {constants.SANDBOX_DIR}/{constants.COMPOSE_FILE} in {workspace}. "
+            "Run 'sandbox-code init' first."
+        )
+
+
+def _run(workspace: pathlib.Path, *args: str, capture: bool = False):
+    try:
+        return helpers.run_compose(workspace, *args, capture=capture)
+    except FileNotFoundError as exc:
+        raise helpers.SandboxError("docker is not installed or not on PATH.") from exc
+
+
+def _env(workspace: pathlib.Path) -> dict[str, str]:
+    return helpers.read_env(helpers.env_path(workspace))
+
+
+def _is_isolated(env: dict[str, str]) -> bool:
+    return env.get("SANDBOX_ISOLATED") == "1"
+
+
+def _port(env: dict[str, str]) -> int:
+    return int(env.get("SANDBOX_PORT", constants.DEFAULT_PORT))
+
+
+def _bind(env: dict[str, str]) -> str:
+    return env.get("SANDBOX_BIND", constants.DEFAULT_BIND)
+
+
+def _warn_default_password(password: str) -> None:
+    if password == constants.DEFAULT_PASSWORD:
+        print(
+            "[WARNING] Using the default password 'sandbox-code'; anyone who can "
+            "reach the port can control this sandbox. Change it with "
+            "'sandbox-code init --force --password <secret>'.",
+            file=sys.stderr,
+        )
+
+
+def print_connection(workspace: pathlib.Path, env: dict[str, str]) -> None:
+    bind = _bind(env)
+    port = _port(env)
+    password = env.get("OPENCODE_PASSWORD", "")
+    _warn_default_password(password)
+    urls = helpers.connection_urls(bind, port)
+    primary = helpers.primary_url(bind, port)
+
+    print()
+    print(f"Server:    {primary}")
+    for url in urls:
+        if url != primary:
+            print(f"           {url}")
+    print(f"Password:  {password}")
+    print(f"Client:    OPENCODE_PASSWORD={shlex.quote(password)} opencode --server {primary}")
+    print(f"Web UI:    {primary}")
+    if _is_isolated(env):
+        domains = helpers.read_allowlist(workspace)
+        print(f"Allowlist: {helpers.allowlist_path(workspace)} ({len(domains)} domains)")
+    print("Logs:      sandbox-code logs -f")
+    print("Stop:      sandbox-code stop")
+
+
+def _show_logs(workspace: pathlib.Path) -> None:
+    try:
+        _run(workspace, "logs", "--tail=80")
+    except helpers.SandboxError:
+        pass
+
+
+def cmd_build(args) -> int:
+    workspace = helpers.project_root(args.workspace)
+    _require_initialized(workspace)
+
+    config = _run(workspace, "config", "-q", capture=True)
+    if config.returncode != 0:
+        sys.stderr.write(config.stderr or "")
+        raise helpers.SandboxError("docker compose config validation failed.")
+
+    build_args = ["build"]
+    if getattr(args, "no_cache", False):
+        build_args.append("--no-cache")
+    result = _run(workspace, *build_args)
+    if result.returncode != 0:
+        raise helpers.SandboxError("docker compose build failed.")
+
+    env = _env(workspace)
+    if _is_isolated(env):
+        result = _run(workspace, "pull", "egress-proxy", "port-forward")
+        if result.returncode != 0:
+            raise helpers.SandboxError("Pulling the isolated network images failed.")
+
+    helpers.ensure_config_seeded(pathlib.Path(env.get("SANDBOX_CONFIG_DIR", constants.CONFIG_DIR)))
+    pathlib.Path(env.get("SANDBOX_DATA_DIR", helpers.data_dir(workspace))).mkdir(
+        parents=True, exist_ok=True,
+    )
+    print("[INFO] Build and configuration validation complete.")
+    return 0
+
+
+def cmd_run(args) -> int:
+    workspace = helpers.project_root(args.workspace)
+    _require_initialized(workspace)
+
+    env_path = helpers.env_path(workspace)
+    helpers.refresh_api_keys(env_path)
+    env = _env(workspace)
+    if not env.get("OPENCODE_PASSWORD"):
+        raise helpers.SandboxError("OPENCODE_PASSWORD is missing from .env; re-run init --force.")
+    if _is_isolated(env) and not helpers.read_allowlist(workspace):
+        print(
+            "[WARNING] The egress allowlist is empty. Add a model domain with "
+            "'sandbox-code init --allow <domain>'; the agent cannot reach a model yet.",
+            file=sys.stderr,
+        )
+
+    if getattr(args, "no_wait", False):
+        result = _run(workspace, "up", "-d")
+        if result.returncode != 0:
+            _show_logs(workspace)
+            raise helpers.SandboxError("docker compose up failed.")
+        print_connection(workspace, env)
+        return 0
+
+    result = _run(workspace, "up", "-d", "--wait")
+    if result.returncode != 0:
+        _show_logs(workspace)
+        raise helpers.SandboxError(
+            "docker compose up did not become healthy. Check the logs above. "
+            "In isolated mode, confirm the model and package domains are allowlisted."
+        )
+
+    ok, detail = helpers.wait_for_health(
+        helpers.health_host(_bind(env)),
+        _port(env),
+        env["OPENCODE_PASSWORD"],
+        timeout=getattr(args, "timeout", 300),
+    )
+    if not ok:
+        _show_logs(workspace)
+        raise helpers.SandboxError(
+            f"The server did not answer /api/info from the host: {detail}. "
+            "Check 'sandbox-code logs' and the egress allowlist."
+        )
+
+    print_connection(workspace, env)
+
+    if getattr(args, "foreground", False):
+        try:
+            _run(workspace, "logs", "-f")
+        except KeyboardInterrupt:
+            return 0
+    return 0
+
+
+def cmd_stop(args) -> int:
+    workspace = helpers.project_root(args.workspace)
+    _require_initialized(workspace)
+    if getattr(args, "down", False):
+        result = _run(workspace, "down", "--remove-orphans")
+        message = "Removed the Compose stack."
+    else:
+        result = _run(workspace, "stop")
+        message = "Stopped the Compose stack; containers and data are preserved."
+    if result.returncode != 0:
+        raise helpers.SandboxError("docker compose stop/down failed.")
+    print(f"[INFO] {message}")
+    return 0
+
+
+def cmd_logs(args) -> int:
+    workspace = helpers.project_root(args.workspace)
+    _require_initialized(workspace)
+    command = ["logs"]
+    if getattr(args, "follow", False):
+        command.append("-f")
+    if getattr(args, "tail", None) is not None:
+        command.extend(["--tail", str(args.tail)])
+    if getattr(args, "service", None):
+        command.append(args.service)
+    try:
+        result = _run(workspace, *command)
+    except KeyboardInterrupt:
+        return 0
+    return result.returncode
+
+
+def cmd_status(args) -> int:
+    workspace = helpers.project_root(args.workspace)
+    _require_initialized(workspace)
+    env = _env(workspace)
+
+    result = _run(workspace, "ps", capture=True)
+    if result.stdout:
+        print(result.stdout.rstrip())
+
+    bind = _bind(env)
+    port = _port(env)
+    password = env.get("OPENCODE_PASSWORD", "")
+    _warn_default_password(password)
+    ok, detail = helpers.health_check(helpers.health_host(bind), port, password)
+
+    print()
+    print(f"Workspace: {workspace}")
+    print(f"Health:    {'healthy' if ok else 'unhealthy'}")
+    if not ok:
+        print(f"Detail:    {detail}")
+    urls = helpers.connection_urls(bind, port)
+    print(f"Server:    {helpers.primary_url(bind, port)}")
+    for url in urls[1:]:
+        print(f"           {url}")
+    print(f"Password:  {password}")
+    print(f"Data:      {env.get('SANDBOX_DATA_DIR', helpers.data_dir(workspace))}")
+    if _is_isolated(env):
+        domains = helpers.read_allowlist(workspace)
+        print(f"Allowlist: {helpers.allowlist_path(workspace)} ({len(domains)} domains)")
+    return 0 if ok else 1
+
+
+def cmd_clean(args) -> int:
+    workspace = helpers.project_root(args.workspace)
+    _require_initialized(workspace)
+    env = _env(workspace)
+
+    try:
+        _run(workspace, "down", "--remove-orphans")
+    except helpers.SandboxError:
+        pass
+
+    for path in (
+        helpers.compose_path(workspace),
+        helpers.env_path(workspace),
+        helpers.entrypoint_path(workspace),
+        helpers.allowlist_path(workspace),
+        helpers.squid_conf_path(workspace),
+    ):
+        if path.exists():
+            path.unlink()
+            print(f"[INFO] Removed {path}")
+
+    # Keep the user-authored init script.
+    legacy_serve = helpers.serve_dir(workspace)
+    if legacy_serve.exists():
+        shutil.rmtree(legacy_serve, ignore_errors=True)
+        print(f"[INFO] Removed legacy egress state {legacy_serve}")
+
+    if getattr(args, "purge_data", False):
+        data = pathlib.Path(env.get("SANDBOX_DATA_DIR", helpers.data_dir(workspace)))
+        shutil.rmtree(data, ignore_errors=True)
+        mirror = constants.GITMIRROR_DIR / helpers.workspace_hash(workspace)
+        shutil.rmtree(mirror, ignore_errors=True)
+        print(f"[INFO] Removed per-project data: {data}")
+
+    helpers.clean_gitignore(workspace)
+    print("[INFO] Cleaned generated sandbox files. sandbox-init.sh was preserved.")
+    return 0
+
+
+def cmd_reset(args) -> int:
+    target = constants.SANDBOX_HOME
+    if not getattr(args, "yes", False):
+        message = f"This will delete {target} (config, data, git mirrors, egress state)."
+        if not sys.stdin.isatty():
+            raise helpers.SandboxError(f"{message} Re-run with --yes in non-interactive mode.")
+        print(message)
+        answer = input("Continue? [y/N] ").strip().lower()
+        if answer not in ("y", "yes"):
+            print("[INFO] Aborted.")
+            return 0
+    shutil.rmtree(target, ignore_errors=True)
+    print(f"[INFO] Removed {target}")
+    return 0
+
+
+def cmd_version(args) -> int:
+    image = getattr(args, "image", None) or "sandbox-code:latest"
+    command = [
+        "docker", "run", "--rm", "--entrypoint", "bash", image,
+        "-lc", "opencode --version; openspec --version",
+    ]
+    try:
+        result = subprocess.run(command, text=True)
+    except FileNotFoundError as exc:
+        raise helpers.SandboxError("docker is not installed or not on PATH.") from exc
+    return result.returncode
