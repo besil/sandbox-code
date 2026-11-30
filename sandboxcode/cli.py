@@ -28,8 +28,16 @@ def _add_init_args(parser: argparse.ArgumentParser) -> None:
         help="Mount ~/.ssh read-only and ~/.config/gh writable. SECURITY: exposes GitHub credentials",
     )
     parser.add_argument(
-        "--isolated", action="store_true",
-        help="Use the internal network with a Squid egress allowlist and port-forwarder",
+        "--egress", choices=("direct", "allowlist", "denylist"), default=None,
+        help="Egress policy: direct, allowlist, or denylist (default: direct or existing mode)",
+    )
+    parser.add_argument(
+        "--deny", action="append", default=None, metavar="DOMAIN",
+        help="Add a domain to the denylist (repeatable; denylist only)",
+    )
+    parser.add_argument(
+        "--hardened", action="store_true",
+        help="Read-only config, resource limits, no SSH/GitHub, isolated gateway mode",
     )
     parser.add_argument(
         "--port", type=int, default=None,
@@ -73,7 +81,7 @@ def _add_init_args(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--allow", action="append", default=None, metavar="DOMAIN",
-        help="Add a domain to the isolated egress allowlist (repeatable)",
+        help="Add a domain to the egress allowlist (repeatable; allowlist only)",
     )
     parser.add_argument(
         "--config-ro", action="store_true",
@@ -104,7 +112,7 @@ def _add_init_args(parser: argparse.ArgumentParser) -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="sandbox-code",
-        description="Run OpenCode as an isolated, per-project Docker Compose server.",
+        description="Run OpenCode as a per-project Docker Compose sandbox server.",
     )
     sub = parser.add_subparsers(dest="command", metavar="<command>")
 

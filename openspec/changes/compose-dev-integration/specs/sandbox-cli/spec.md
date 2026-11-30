@@ -32,9 +32,9 @@ In fragment mode the host project SHALL use `docker compose` for `up`, `down`, `
 - **WHEN** the user inspects the CLI command list
 - **THEN** no `dev` subcommand exists
 
-### Requirement: Fragment and isolation conflict
-`init` MUST reject `--fragment` combined with `--isolated`, because the isolated profile does not share the host project network.
+### Requirement: Fragment and proxy egress conflict
+`init` MUST reject `--fragment` combined with `--egress allowlist` or `--egress denylist`, because proxy egress does not share the host project network.
 
 #### Scenario: Conflicting flags
-- **WHEN** the user passes `--fragment --isolated`
+- **WHEN** the user passes `--fragment` with a proxy egress mode
 - **THEN** `init` exits non-zero and writes no files

@@ -28,8 +28,19 @@ def _env(workspace: pathlib.Path) -> dict[str, str]:
     return helpers.read_env(helpers.env_path(workspace))
 
 
-def _is_isolated(env: dict[str, str]) -> bool:
-    return env.get("SANDBOX_ISOLATED") == "1"
+def _egress_mode(env: dict[str, str]) -> str:
+    mode = env.get("SANDBOX_EGRESS_MODE", "")
+    if mode in ("direct", "allowlist", "denylist"):
+        return mode
+    return "allowlist" if env.get("SANDBOX_ISOLATED") == "1" else "direct"
+
+
+def _is_proxy(env: dict[str, str]) -> bool:
+    return _egress_mode(env) in ("allowlist", "denylist")
+
+
+def _egress_list(workspace: pathlib.Path, env: dict[str, str]) -> list[str]:
+    return helpers.read_egress_list(workspace, _egress_mode(env))
 
 
 def _port(env: dict[str, str]) -> int:
@@ -66,9 +77,13 @@ def print_connection(workspace: pathlib.Path, env: dict[str, str]) -> None:
     print(f"Password:  {password}")
     print(f"Client:    OPENCODE_PASSWORD={shlex.quote(password)} opencode --server {primary}")
     print(f"Web UI:    {primary}")
-    if _is_isolated(env):
-        domains = helpers.read_allowlist(workspace)
-        print(f"Allowlist: {helpers.allowlist_path(workspace)} ({len(domains)} domains)")
+    if _is_proxy(env):
+        mode = _egress_mode(env)
+        domains = _egress_list(workspace, env)
+        print(
+            f"Egress:    {mode}, {helpers.egress_list_path(workspace, mode)} "
+            f"({len(domains)} domains)"
+        )
     print("Logs:      sandbox-code logs -f")
     print("Stop:      sandbox-code stop")
 
@@ -98,10 +113,10 @@ def cmd_build(args) -> int:
         raise helpers.SandboxError("docker compose build failed.")
 
     env = _env(workspace)
-    if _is_isolated(env):
+    if _is_proxy(env):
         result = _run(workspace, "pull", "egress-proxy", "port-forward")
         if result.returncode != 0:
-            raise helpers.SandboxError("Pulling the isolated network images failed.")
+            raise helpers.SandboxError("Pulling the egress proxy images failed.")
 
     helpers.ensure_config_seeded(pathlib.Path(env.get("SANDBOX_CONFIG_DIR", constants.CONFIG_DIR)))
     pathlib.Path(env.get("SANDBOX_DATA_DIR", helpers.data_dir(workspace))).mkdir(
@@ -128,12 +143,19 @@ def cmd_run(args) -> int:
     env = _env(workspace)
     if not env.get("OPENCODE_PASSWORD"):
         raise helpers.SandboxError("OPENCODE_PASSWORD is missing from .env; re-run init --force.")
-    if _is_isolated(env) and not helpers.read_allowlist(workspace):
-        print(
-            "[WARNING] The egress allowlist is empty. Add a model domain with "
-            "'sandbox-code init --allow <domain>'; the agent cannot reach a model yet.",
-            file=sys.stderr,
-        )
+    if _is_proxy(env) and not helpers.read_egress_list(workspace, _egress_mode(env)):
+        mode = _egress_mode(env)
+        if mode == "allowlist":
+            print(
+                "[WARNING] The egress allowlist is empty. Add a model domain with "
+                "'sandbox-code init --allow <domain>'; the agent cannot reach a model yet.",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                "[WARNING] The egress denylist is empty; all outbound traffic is allowed.",
+                file=sys.stderr,
+            )
 
     if getattr(args, "no_wait", False):
         result = _run(workspace, "up", "-d", "--remove-orphans")
@@ -148,7 +170,7 @@ def cmd_run(args) -> int:
         _show_logs(workspace)
         raise helpers.SandboxError(
             "docker compose up did not become healthy. Check the logs above. "
-            "In isolated mode, confirm the model and package domains are allowlisted."
+            "In proxy egress modes, confirm the required domains are permitted."
         )
 
     ok, detail = helpers.wait_for_health(
@@ -161,7 +183,7 @@ def cmd_run(args) -> int:
         _show_logs(workspace)
         raise helpers.SandboxError(
             f"The server did not answer /api/info from the host: {detail}. "
-            "Check 'sandbox-code logs' and the egress allowlist."
+            "Check 'sandbox-code logs' and the egress policy."
         )
 
     print_connection(workspace, env)
@@ -232,9 +254,13 @@ def cmd_status(args) -> int:
         print(f"           {url}")
     print(f"Password:  {password}")
     print(f"Data:      {env.get('SANDBOX_DATA_DIR', helpers.data_dir(workspace))}")
-    if _is_isolated(env):
-        domains = helpers.read_allowlist(workspace)
-        print(f"Allowlist: {helpers.allowlist_path(workspace)} ({len(domains)} domains)")
+    if _is_proxy(env):
+        mode = _egress_mode(env)
+        domains = _egress_list(workspace, env)
+        print(
+            f"Egress:    {mode}, {helpers.egress_list_path(workspace, mode)} "
+            f"({len(domains)} domains)"
+        )
     return 0 if ok else 1
 
 
@@ -254,16 +280,20 @@ def cmd_features(args) -> int:
     line("SSH:", "enabled" if features["ssh"] else "disabled")
     line("GitHub:", "enabled" if features["github"] else "disabled")
     line("No-git:", "enabled" if features["no_git"] else "disabled")
-    line("Isolated:", "enabled" if features["isolated"] else "disabled")
+    line("Hardened:", "enabled" if features["hardened"] else "disabled")
+    line("Egress:", features["egress_mode"])
     if features["init_script"]:
         line("Init:", f"enabled  ({features['init_script_path']})")
     else:
         line("Init:", "disabled")
     line("OpenSpec:", "enabled" if features["openspec"] else "disabled")
-    if features["isolated"]:
-        line("Allowlist:", f"{features['allowlist_count']} domains ({features['allowlist_path']})")
+    if features["egress_mode"] in ("allowlist", "denylist"):
+        line(
+            "Egress list:",
+            f"{features['egress_list_count']} domains ({features['egress_list_path']})",
+        )
     else:
-        line("Allowlist:", "not isolated")
+        line("Egress list:", "none (direct)")
     print()
     line("Data:", features["data_dir"])
     line("Config:", features["config_dir"])
@@ -285,6 +315,7 @@ def cmd_clean(args) -> int:
         helpers.env_path(workspace),
         helpers.entrypoint_path(workspace),
         helpers.allowlist_path(workspace),
+        helpers.denylist_path(workspace),
         helpers.squid_conf_path(workspace),
     ):
         if path.exists():

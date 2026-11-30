@@ -3,7 +3,7 @@
 ## 1. Init and CLI integration
 
 - [ ] 1.1 Add `--fragment`, `--standalone`, `--no-control`, and host Compose auto-detection to `init`; verify fragment mode is used when a host `docker-compose.yml` exists and `--standalone` is not supplied.
-- [ ] 1.2 Reject `--fragment --isolated` before writing files; verify the command exits non-zero and leaves `.sandbox-code` unchanged.
+- [ ] 1.2 Reject `--fragment` with a proxy egress mode before writing files; verify the command exits non-zero and leaves `.sandbox-code` unchanged.
 - [ ] 1.3 Generate and persist `SANDBOX_CONTROL_TOKEN` in `.sandbox-code/.env` with mode 0600; verify the value is stable across `init --force` and absent with `--no-control`.
 
 ## 2. Compose rendering

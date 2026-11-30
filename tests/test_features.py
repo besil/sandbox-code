@@ -35,7 +35,8 @@ class FeaturesTests(unittest.TestCase):
             "OPENCODE_PASSWORD": "secret",
             "SANDBOX_BIND": "127.0.0.1",
             "SANDBOX_PORT": "4096",
-            "SANDBOX_ISOLATED": "0",
+            "SANDBOX_EGRESS_MODE": "direct",
+            "SANDBOX_HARDENED": "0",
             "SANDBOX_NO_INIT": "0",
             "SANDBOX_OPENSPEC": "0",
         })
@@ -43,16 +44,18 @@ class FeaturesTests(unittest.TestCase):
         self.assertIn("SSH:         disabled", text)
         self.assertIn("GitHub:      disabled", text)
         self.assertIn("No-git:      disabled", text)
-        self.assertIn("Isolated:    disabled", text)
+        self.assertIn("Hardened:    disabled", text)
+        self.assertIn("Egress:      direct", text)
         self.assertIn("Init:        disabled", text)
-        self.assertIn("Allowlist:   not isolated", text)
+        self.assertIn("Egress list: none (direct)", text)
 
     def test_enabled_flags(self):
         helpers.write_env(helpers.env_path(self.project), {
             "OPENCODE_PASSWORD": "secret",
             "SANDBOX_BIND": "127.0.0.1",
             "SANDBOX_PORT": "4096",
-            "SANDBOX_ISOLATED": "1",
+            "SANDBOX_EGRESS_MODE": "allowlist",
+            "SANDBOX_HARDENED": "1",
             "SANDBOX_NO_INIT": "0",
             "SANDBOX_OPENSPEC": "1",
             "SANDBOX_SSH": "1",
@@ -67,10 +70,26 @@ class FeaturesTests(unittest.TestCase):
         self.assertIn("SSH:         enabled", text)
         self.assertIn("GitHub:      enabled", text)
         self.assertIn("No-git:      enabled", text)
-        self.assertIn("Isolated:    enabled", text)
+        self.assertIn("Hardened:    enabled", text)
+        self.assertIn("Egress:      allowlist", text)
         self.assertIn("Init:        enabled", text)
         self.assertIn("OpenSpec:    enabled", text)
         self.assertIn("1 domains", text)
+
+    def test_denylist_flags(self):
+        helpers.write_env(helpers.env_path(self.project), {
+            "OPENCODE_PASSWORD": "secret",
+            "SANDBOX_BIND": "127.0.0.1",
+            "SANDBOX_PORT": "4096",
+            "SANDBOX_EGRESS_MODE": "denylist",
+            "SANDBOX_NO_INIT": "0",
+            "SANDBOX_OPENSPEC": "0",
+        })
+        helpers.write_denylist(self.project, ["bad.example.com"])
+        text = self.output()
+        self.assertIn("Egress:      denylist", text)
+        self.assertIn("1 domains", text)
+        self.assertIn("denylist.txt", text)
 
     def test_fallback_from_compose(self):
         helpers.write_env(helpers.env_path(self.project), {
@@ -92,7 +111,19 @@ class FeaturesTests(unittest.TestCase):
         self.assertIn("SSH:         enabled", text)
         self.assertIn("GitHub:      enabled", text)
         self.assertIn("No-git:      enabled", text)
-        self.assertIn("Isolated:    enabled", text)
+        self.assertIn("Egress:      allowlist", text)
+
+    def test_legacy_isolated_env_is_allowlist(self):
+        helpers.write_env(helpers.env_path(self.project), {
+            "OPENCODE_PASSWORD": "secret",
+            "SANDBOX_BIND": "127.0.0.1",
+            "SANDBOX_PORT": "4096",
+            "SANDBOX_ISOLATED": "1",
+        })
+        helpers.write_allowlist(self.project, ["api.example.com"])
+        text = self.output()
+        self.assertIn("Egress:      allowlist", text)
+        self.assertIn("1 domains", text)
 
     def test_uninitialized(self):
         helpers.compose_path(self.project).unlink()

@@ -14,7 +14,7 @@ The generated Compose file SHALL set a project `name` and a `container_name` in 
 - **THEN** the generated Compose file has no top-level `name` and keeps a unique `container_name`
 
 ### Requirement: Default network stack
-Without `--isolated`, the generated stack SHALL contain `opencode` on the default bridge network and publish `${SANDBOX_BIND}:${SANDBOX_PORT}:4096`. In integrated mode it SHALL also contain `sandbox-control` on an internal control network unless `--no-control` is used. The default bind address SHALL be `0.0.0.0` and the default port SHALL be `4096`.
+Without a proxy egress mode, the generated stack SHALL contain `opencode` on the default bridge network and publish `${SANDBOX_BIND}:${SANDBOX_PORT}:4096`. In integrated mode it SHALL also contain `sandbox-control` on an internal control network unless `--no-control` is used. The default bind address SHALL be `0.0.0.0` and the default port SHALL be `4096`.
 
 #### Scenario: Default exposure
 - **WHEN** the project is initialized without `--bind` or `--port`
@@ -23,6 +23,10 @@ Without `--isolated`, the generated stack SHALL contain `opencode` on the defaul
 #### Scenario: Integrated control network
 - **WHEN** the project is initialized in integrated mode without `--no-control`
 - **THEN** the fragment defines an internal control network and attaches `sandbox-control` to it
+
+#### Scenario: Proxy egress
+- **WHEN** the project is initialized with `--egress allowlist` or `--egress denylist`
+- **THEN** the Compose file contains the proxy stack and no direct port on `opencode`
 
 ## ADDED Requirements
 

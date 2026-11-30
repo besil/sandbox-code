@@ -31,36 +31,72 @@ def _normalise_domains(domains: list[str] | None) -> list[str]:
     return result
 
 
-def _allowlist_update(args, workspace: pathlib.Path) -> int | None:
-    """Handle `init --allow` on an existing isolated project."""
-    if not args.allow:
+def _egress_update(args, workspace: pathlib.Path) -> int | None:
+    """Handle `init --allow`/`--deny` on an existing project."""
+    if not (args.allow or args.deny):
         return None
     if args.force or not helpers.compose_path(workspace).is_file():
         return None
+    if args.allow and args.deny:
+        raise helpers.SandboxError("--allow and --deny are mutually exclusive.")
 
     env_values = helpers.read_env(helpers.env_path(workspace))
-    if env_values.get("SANDBOX_ISOLATED") != "1":
-        raise helpers.SandboxError(
-            "--allow requires an existing isolated project. Re-run init with --isolated --force."
-        )
+    mode = env_values.get("SANDBOX_EGRESS_MODE")
+    if mode not in ("direct", "allowlist", "denylist"):
+        mode = "allowlist" if env_values.get("SANDBOX_ISOLATED") == "1" else "direct"
 
-    domains = helpers.update_allowlist(workspace, args.allow)
-    _info(f"Updated allowlist: {helpers.allowlist_path(workspace)}")
-    if domains:
-        _info(f"Allowed domains ({len(domains)}): {', '.join(domains)}")
+    if args.allow:
+        if mode != "allowlist":
+            raise helpers.SandboxError(
+                "--allow requires an allowlist project. Re-run init with "
+                "--egress allowlist --force."
+            )
+        domains = helpers.update_egress_list(workspace, "allowlist", args.allow)
+        path = helpers.egress_list_path(workspace, "allowlist")
     else:
-        _warn("The allowlist is empty; the agent cannot reach a model.")
+        if mode != "denylist":
+            raise helpers.SandboxError(
+                "--deny requires a denylist project. Re-run init with "
+                "--egress denylist --force."
+            )
+        domains = helpers.update_egress_list(workspace, "denylist", args.deny)
+        path = helpers.egress_list_path(workspace, "denylist")
+
+    _info(f"Updated {mode}: {path}")
+    if domains:
+        _info(f"Domains ({len(domains)}): {', '.join(domains)}")
+    elif mode == "allowlist":
+        _warn("The allowlist is empty; all egress is blocked.")
+    else:
+        _warn("The denylist is empty; all egress is allowed.")
     _info("Restart egress-proxy to apply: docker compose -f .sandbox-code/docker-compose.yml restart egress-proxy")
     return 0
 
 
 def _resolve_settings(args, workspace: pathlib.Path, existing_compose: bool,
                       existing_env: dict[str, str]) -> dict:
-    isolated = bool(args.isolated)
-    if isolated and (args.ssh or args.github):
-        raise helpers.SandboxError("--isolated cannot be combined with --ssh or --github.")
-    if args.allow and not isolated:
-        raise helpers.SandboxError("--allow is only valid with --isolated.")
+    if args.allow and args.deny:
+        raise helpers.SandboxError("--allow and --deny are mutually exclusive.")
+    if args.hardened and (args.ssh or args.github):
+        raise helpers.SandboxError("--hardened cannot be combined with --ssh or --github.")
+
+    egress_mode = args.egress
+    if egress_mode is None:
+        egress_mode = existing_env.get("SANDBOX_EGRESS_MODE") or (
+            "allowlist" if existing_env.get("SANDBOX_ISOLATED") == "1" else "direct"
+        )
+    if egress_mode not in ("direct", "allowlist", "denylist"):
+        raise helpers.SandboxError(f"Invalid egress mode: {egress_mode}")
+
+    if args.allow and egress_mode != "allowlist":
+        raise helpers.SandboxError("--allow is only valid with --egress allowlist.")
+    if args.deny and egress_mode != "denylist":
+        raise helpers.SandboxError("--deny is only valid with --egress denylist.")
+    if egress_mode == "direct" and (args.allow or args.deny):
+        raise helpers.SandboxError("--egress direct cannot be combined with --allow or --deny.")
+
+    proxy = egress_mode in ("allowlist", "denylist")
+    hardened = bool(args.hardened)
 
     port = args.port
     if port is None:
@@ -100,7 +136,7 @@ def _resolve_settings(args, workspace: pathlib.Path, existing_compose: bool,
             _warn("git is not installed; using a temporary /workspace/.git instead.")
 
     gateway_mode = False
-    if isolated:
+    if proxy:
         gateway_mode = helpers.gateway_mode_supported()
         if not gateway_mode:
             _warn(
@@ -108,7 +144,7 @@ def _resolve_settings(args, workspace: pathlib.Path, existing_compose: bool,
                 "gateway_mode_ipv4=isolated. Host services on the bridge gateway may be reachable."
             )
 
-    if isolated:
+    if hardened:
         memory = args.memory or "8g"
         cpus = args.cpus or "4"
         pids_limit = args.pids_limit or 2048
@@ -118,13 +154,15 @@ def _resolve_settings(args, workspace: pathlib.Path, existing_compose: bool,
         pids_limit = args.pids_limit
 
     return {
-        "isolated": isolated,
+        "egress_mode": egress_mode,
+        "proxy": proxy,
+        "hardened": hardened,
         "port": port,
         "bind": bind,
         "password": password,
         "config_dir": config_dir,
         "data_dir": data_dir,
-        "config_ro": bool(args.config_ro or isolated),
+        "config_ro": bool(args.config_ro or hardened),
         "ssh_dir": ssh_dir,
         "gh_dir": gh_dir,
         "gitdir": gitdir,
@@ -140,6 +178,7 @@ def _resolve_settings(args, workspace: pathlib.Path, existing_compose: bool,
         "no_init": bool(args.no_init),
         "init_template": bool(args.init_template),
         "allow": _normalise_domains(args.allow),
+        "deny": _normalise_domains(args.deny),
     }
 
 
@@ -148,7 +187,9 @@ def _build_env(settings: dict, existing_env: dict[str, str]) -> dict[str, str]:
     values["OPENCODE_PASSWORD"] = settings["password"]
     values["SANDBOX_BIND"] = settings["bind"]
     values["SANDBOX_PORT"] = str(settings["port"])
-    values["SANDBOX_ISOLATED"] = "1" if settings["isolated"] else "0"
+    values["SANDBOX_EGRESS_MODE"] = settings["egress_mode"]
+    values["SANDBOX_HARDENED"] = "1" if settings["hardened"] else "0"
+    values.pop("SANDBOX_ISOLATED", None)
     values["SANDBOX_NO_INIT"] = "1" if settings["no_init"] else "0"
     values["SANDBOX_OPENSPEC"] = "1" if settings["openspec"] else "0"
     values["SANDBOX_DATA_DIR"] = str(settings["data_dir"])
@@ -168,7 +209,7 @@ def run(args) -> int:
     existing_compose = helpers.compose_path(workspace).is_file()
     existing_env = helpers.read_env(helpers.env_path(workspace))
 
-    allow_update = _allowlist_update(args, workspace)
+    allow_update = _egress_update(args, workspace)
     if allow_update is not None:
         return allow_update
 
@@ -183,12 +224,18 @@ def run(args) -> int:
     sb.mkdir(parents=True, exist_ok=True)
 
     domains: list[str] = []
-    if settings["isolated"]:
+    if settings["egress_mode"] == "allowlist":
         domains = helpers.read_allowlist(workspace)
         for domain in settings["allow"]:
             if domain not in domains:
                 domains.append(domain)
-        helpers.write_allowlist(workspace, domains)
+        helpers.write_egress_list(workspace, "allowlist", domains)
+    elif settings["egress_mode"] == "denylist":
+        domains = helpers.read_denylist(workspace)
+        for domain in settings["deny"]:
+            if domain not in domains:
+                domains.append(domain)
+        helpers.write_egress_list(workspace, "denylist", domains)
 
     compose_config = compose.ComposeConfig(
         workspace=workspace,
@@ -204,13 +251,13 @@ def run(args) -> int:
         gh_dir=settings["gh_dir"],
         gitdir=settings["gitdir"],
         no_git=settings["no_git"],
-        isolated=settings["isolated"],
+        egress_mode=settings["egress_mode"],
         bind=settings["bind"],
         port=settings["port"],
         memory=settings["memory"],
         cpus=settings["cpus"],
         pids_limit=settings["pids_limit"],
-        squid_conf=helpers.squid_conf_path(workspace) if settings["isolated"] else None,
+        squid_conf=helpers.squid_conf_path(workspace) if settings["proxy"] else None,
         gateway_mode=settings["gateway_mode"],
     )
 
@@ -218,7 +265,7 @@ def run(args) -> int:
     helpers.entrypoint_path(workspace).write_text(
         compose.render_entrypoint(
             workspace,
-            settings["isolated"],
+            settings["proxy"],
             helpers.init_marker_key(workspace),
             helpers.openspec_marker_key(workspace),
         )
@@ -256,18 +303,28 @@ def run(args) -> int:
     _info(f"Entrypoint: {helpers.entrypoint_path(workspace)}")
     _info(f"Server:     {helpers.primary_url(settings['bind'], settings['port'])}")
     _info(f"Password:   {settings['password']}")
+    _info(f"Egress:     {settings['egress_mode']}")
+    _info(f"Hardened:   {'yes' if settings['hardened'] else 'no'}")
     if settings["password"] == constants.DEFAULT_PASSWORD:
         _warn("Using the default password 'sandbox-code'. Change it with "
               "--password <secret> on the next init --force.")
     if settings["bind"] == "0.0.0.0":
         _warn("The server is published on all interfaces over plain HTTP. Use --bind 127.0.0.1 "
               "or a Tailscale address if the network is not trusted.")
-    if settings["isolated"]:
+    if settings["egress_mode"] in ("allowlist", "denylist"):
         if domains:
-            _info(f"Allowlist:  {helpers.allowlist_path(workspace)} ({len(domains)} domains)")
+            _info(
+                f"Egress list: {helpers.egress_list_path(workspace, settings['egress_mode'])} "
+                f"({len(domains)} domains)"
+            )
+        elif settings["egress_mode"] == "allowlist":
+            _warn("The allowlist is empty; all egress is blocked. Add domains with "
+                  f"'sandbox-code init --allow <domain>' or edit "
+                  f"{helpers.egress_list_path(workspace, 'allowlist')}.")
         else:
-            _warn("The egress allowlist is empty. The agent cannot reach a model until you run "
-                  f"'sandbox-code init --allow <domain>' or edit {helpers.allowlist_path(workspace)}.")
+            _warn("The denylist is empty; all egress is allowed. Add blocked domains with "
+                  f"'sandbox-code init --deny <domain>' or edit "
+                  f"{helpers.egress_list_path(workspace, 'denylist')}.")
     _info("Next: sandbox-code build   (optional)")
     _info("      sandbox-code run")
     return 0

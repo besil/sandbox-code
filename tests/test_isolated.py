@@ -27,9 +27,9 @@ class IsolatedComposeTests(unittest.TestCase):
             image="sandbox-code:latest",
             config_dir=self.root / "config",
             data_dir=self.root / "data",
-            isolated=True,
             bind="127.0.0.1",
             port=4599,
+            egress_mode="allowlist",
             squid_conf=self.root / "serve" / "squid.conf",
             gateway_mode=True,
         )
@@ -87,6 +87,29 @@ class SquidConfigTests(unittest.TestCase):
         self.assertIn("acl allowed dstdomain api.example.com .openai.com", conf)
         self.assertIn("http_access allow CONNECT allowed", conf)
         self.assertIn("http_access allow allowed", conf)
+
+    def test_denylist_rendering(self):
+        conf = helpers.render_squid_conf(["bad.example.com", ".tracker.example"], "denylist")
+        self.assertIn("acl blocked dstdomain bad.example.com .tracker.example", conf)
+        self.assertIn("http_access deny blocked", conf)
+        self.assertIn("http_access allow all", conf)
+        self.assertNotIn("acl allowed", conf)
+
+    def test_empty_denylist_allows_all(self):
+        conf = helpers.render_squid_conf([], "denylist")
+        self.assertNotIn("acl blocked", conf)
+        self.assertIn("http_access allow all", conf)
+
+    def test_denylist_update_is_idempotent(self):
+        workspace = self.root / "project"
+        workspace.mkdir()
+        helpers.update_denylist(workspace, ["bad.example.com"])
+        helpers.update_denylist(workspace, ["bad.example.com", "worse.example.com"])
+        self.assertEqual(
+            helpers.read_denylist(workspace),
+            ["bad.example.com", "worse.example.com"],
+        )
+        self.assertIn("worse.example.com", helpers.squid_conf_path(workspace).read_text())
 
     def test_update_allowlist_is_idempotent(self):
         workspace = self.root / "project"

@@ -7,7 +7,14 @@ import tempfile
 import unittest
 from unittest import mock
 
-from sandboxcode import constants, helpers
+from sandboxcode import cli, constants, helpers
+
+
+class CliParserTests(unittest.TestCase):
+    def test_isolated_flag_is_rejected(self):
+        with self.assertRaises(SystemExit) as raised:
+            cli.build_parser().parse_args(["init", "--isolated"])
+        self.assertEqual(raised.exception.code, 2)
 
 
 class ProjectRootTests(unittest.TestCase):

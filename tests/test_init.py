@@ -25,7 +25,9 @@ def make_args(workspace: pathlib.Path, **overrides):
         force=False,
         ssh=False,
         github=False,
-        isolated=False,
+        egress=None,
+        deny=None,
+        hardened=False,
         port=None,
         bind="127.0.0.1",
         password=None,
@@ -94,7 +96,7 @@ class InitTests(unittest.TestCase):
         self.assertEqual(env.stat().st_mode & 0o777, 0o600)
         values = helpers.read_env(env)
         self.assertEqual(values["OPENCODE_PASSWORD"], constants.DEFAULT_PASSWORD)
-        self.assertEqual(values["SANDBOX_ISOLATED"], "0")
+        self.assertEqual(values["SANDBOX_EGRESS_MODE"], "direct")
         self.assertTrue(self.global_env.is_file())
         self.assertEqual(values["SANDBOX_SSH"], "0")
         self.assertEqual(values["SANDBOX_GITHUB"], "0")
@@ -228,10 +230,48 @@ class InitTests(unittest.TestCase):
         self.assertEqual(values["SANDBOX_OPENSPEC"], "1")
         self.assertEqual(values["SANDBOX_NO_INIT"], "1")
 
-    def test_isolated_compose(self):
+    def test_denylist_compose(self):
         with mock.patch.object(helpers, "gateway_mode_supported", return_value=True):
             self.assertEqual(init_cmd.run(self.args(
-                isolated=True,
+                egress="denylist",
+                deny=["bad.example.com"],
+            )), 0)
+        compose = helpers.compose_path(self.project).read_text()
+        self.assertIn("egress-proxy:", compose)
+        self.assertIn("port-forward:", compose)
+        self.assertTrue(helpers.denylist_path(self.project).is_file())
+        self.assertEqual(
+            helpers.read_denylist(self.project), ["bad.example.com"],
+        )
+        conf = helpers.squid_conf_path(self.project).read_text()
+        self.assertIn("acl blocked dstdomain bad.example.com", conf)
+        self.assertIn("http_access deny blocked", conf)
+        self.assertIn("http_access allow all", conf)
+        values = helpers.read_env(helpers.env_path(self.project))
+        self.assertEqual(values["SANDBOX_EGRESS_MODE"], "denylist")
+        self.assertEqual(values["SANDBOX_HARDENED"], "0")
+
+    def test_egress_flag_validation(self):
+        with self.assertRaises(helpers.SandboxError):
+            init_cmd.run(self.args(egress="direct", allow=["api.example.com"]))
+        with self.assertRaises(helpers.SandboxError):
+            init_cmd.run(self.args(egress="allowlist", deny=["bad.example.com"]))
+        with self.assertRaises(helpers.SandboxError):
+            init_cmd.run(self.args(egress="denylist", allow=["api.example.com"]))
+        with self.assertRaises(helpers.SandboxError):
+            init_cmd.run(self.args(hardened=True, ssh=True))
+        self.assertFalse(helpers.compose_path(self.project).exists())
+
+    def test_mode_change_requires_force(self):
+        self.assertEqual(init_cmd.run(self.args()), 0)
+        with self.assertRaises(helpers.SandboxError):
+            init_cmd.run(self.args(egress="denylist"))
+
+    def test_allowlist_compose(self):
+        with mock.patch.object(helpers, "gateway_mode_supported", return_value=True):
+            self.assertEqual(init_cmd.run(self.args(
+                hardened=True,
+                egress="allowlist",
                 allow=["api.example.com"],
             )), 0)
         compose = helpers.compose_path(self.project).read_text()
@@ -245,22 +285,23 @@ class InitTests(unittest.TestCase):
         self.assertEqual(helpers.squid_conf_path(self.project).parent, helpers.sb_dir(self.project))
         self.assertIn("api.example.com", helpers.squid_conf_path(self.project).read_text())
 
-    def test_isolated_fallback_warning(self):
+    def test_allowlist_fallback_warning(self):
         stderr = io.StringIO()
         with mock.patch.object(helpers, "gateway_mode_supported", return_value=False), \
                 contextlib.redirect_stderr(stderr):
-            self.assertEqual(init_cmd.run(self.args(isolated=True)), 0)
+            self.assertEqual(init_cmd.run(self.args(hardened=True, egress="allowlist")), 0)
         self.assertIn("Docker 29+ is not available", stderr.getvalue())
         self.assertNotIn(
             "gateway_mode_ipv4",
             helpers.compose_path(self.project).read_text(),
         )
-        self.assertIn("egress allowlist is empty", stderr.getvalue())
+        self.assertIn("The allowlist is empty", stderr.getvalue())
 
     def test_allow_update_touches_only_allowlist(self):
         with mock.patch.object(helpers, "gateway_mode_supported", return_value=True):
             self.assertEqual(init_cmd.run(self.args(
-                isolated=True,
+                hardened=True,
+                egress="allowlist",
                 allow=["a.example.com"],
             )), 0)
         compose_before = helpers.compose_path(self.project).read_bytes()

@@ -55,14 +55,13 @@ Each project SHALL have its own OpenCode data directory mounted at `/home/ubuntu
 - **THEN** its sessions are still present
 
 ### Requirement: Shared config isolation
-The shared OpenCode config directory SHALL be mounted at `/home/ubuntu/.config/opencode`. In isolated mode or with `--config-ro`, the mount MUST be read-only so the agent cannot change global configuration.
-
+The shared OpenCode config directory SHALL be mounted at `/home/ubuntu/.config/opencode`. With `--config-ro` or `--hardened`, the mount MUST be read-only so the agent cannot change global configuration.
 #### Scenario: Writable default
-- **WHEN** the project runs without isolation flags
+- **WHEN** the project runs without hardening flags
 - **THEN** the config mount is writable
 
 #### Scenario: Read-only isolated
-- **WHEN** the project runs with `--isolated`
+- **WHEN** the project runs with `--hardened`
 - **THEN** writes to the config directory fail
 
 ### Requirement: Unsupervised permissions

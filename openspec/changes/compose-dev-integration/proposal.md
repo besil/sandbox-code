@@ -53,8 +53,9 @@ them when needed.
 - Keep standalone mode (`sandbox-code run`) for projects without a host Compose
   file.
 - Document generic examples: Postgres, RabbitMQ, and any HTTP web application.
-  State the default/isolated caveat: integrated development uses the default
-  project network; `--isolated` does not share the host project network.
+  State the default proxy caveat: integrated development uses the default
+  project network; proxy egress modes (`--egress allowlist|denylist`) do not
+  share the host project network.
 - Keep the workspace writable; keep `.sandbox-code` read-only inside the
   container.
 
@@ -96,7 +97,8 @@ them when needed.
 - Should logs be exposed through the control API, a shared read-only volume, or
   both?
 - How should custom project networks be declared or attached?
-- Should integrated mode support `--isolated` at all, or explicitly reject it?
+- Should integrated mode support proxy egress modes at all, or explicitly
+  reject them?
 - Should the sandbox use the project's web image for toolchain parity, or
   install generic clients in `sandbox-init.sh`?
 - What image/implementation should the control service use, and what is the

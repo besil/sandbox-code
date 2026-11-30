@@ -33,8 +33,8 @@ not requirements.
   deletion, or host mounts through the control service.
 - Language-specific toolchains or project images. Clients are installed by
   `sandbox-init.sh`.
-- `--isolated` integration with the host project network. The isolated profile
-  remains standalone.
+- Proxy egress integration with the host project network. Proxy egress modes
+  remain standalone.
 - Automatic modification of the host Compose file. `init` prints the include
   snippet; the user applies it.
 
@@ -177,7 +177,8 @@ this change.
 - **Service restarts can disrupt stateful services** → Use dev-only database and
   broker credentials; exclude sandbox services from control.
 - **Compose `include` requires v2.20+** → Document the minimum version.
-- **`--isolated` does not share the host network** → Reject the combination.
+- **Proxy egress modes do not share the host network** → Reject the
+  combination.
 - **Control service image drift** → Build it from the sandbox-code repository
   and validate the Compose CLI during integration tests.
 - **Logs may contain secrets** → The agent already has access to the dev
