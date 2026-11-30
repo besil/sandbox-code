@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import io
+import os
 import pathlib
 import socket
 import tempfile
@@ -57,9 +58,13 @@ class InitTests(unittest.TestCase):
         self.config = self.root / "config"
         self.data = self.root / "data"
         self.serve = self.root / "serve"
+        self.global_env = self.root / "opencode.env"
         self.patch_serve = mock.patch.object(constants, "SERVE_ROOT", self.serve)
         self.patch_serve.start()
         self.addCleanup(self.patch_serve.stop)
+        self.patch_global = mock.patch.object(constants, "GLOBAL_ENV_PATH", self.global_env)
+        self.patch_global.start()
+        self.addCleanup(self.patch_global.stop)
 
     def args(self, **overrides):
         base = dict(
@@ -81,6 +86,7 @@ class InitTests(unittest.TestCase):
         self.assertIn('source: ".."', compose)
         self.assertIn('target: "/workspace/.sandbox-code"', compose)
         self.assertIn('source: "."', compose)
+        self.assertIn(str(self.global_env), compose)
         self.assertIn("healthcheck:", compose)
         self.assertNotIn("egress-proxy", compose)
 
@@ -89,6 +95,9 @@ class InitTests(unittest.TestCase):
         values = helpers.read_env(env)
         self.assertEqual(values["OPENCODE_PASSWORD"], constants.DEFAULT_PASSWORD)
         self.assertEqual(values["SANDBOX_ISOLATED"], "0")
+        self.assertTrue(self.global_env.is_file())
+        for key in constants.API_KEY_VARS:
+            self.assertNotIn(key, values)
 
         entrypoint = helpers.entrypoint_path(self.project).read_text()
         self.assertIn("exec opencode serve", entrypoint)
@@ -110,6 +119,22 @@ class InitTests(unittest.TestCase):
         self.assertEqual(init_cmd.run(self.args(password="custom-secret")), 0)
         values = helpers.read_env(helpers.env_path(self.project))
         self.assertEqual(values["OPENCODE_PASSWORD"], "custom-secret")
+
+    def test_project_api_keys_migrated(self):
+        helpers.sb_dir(self.project).mkdir(parents=True)
+        helpers.write_env(helpers.env_path(self.project), {
+            "OPENAI_API_KEY": "project-key",
+            "KEEP": "yes",
+        })
+        with mock.patch.dict(os.environ, {key: "" for key in constants.API_KEY_VARS}):
+            self.assertEqual(init_cmd.run(self.args()), 0)
+        self.assertEqual(
+            helpers.read_env(self.global_env).get("OPENAI_API_KEY"),
+            "project-key",
+        )
+        remaining = helpers.read_env(helpers.env_path(self.project))
+        self.assertNotIn("OPENAI_API_KEY", remaining)
+        self.assertEqual(remaining["KEEP"], "yes")
 
     def test_reinit_requires_force(self):
         self.assertEqual(init_cmd.run(self.args()), 0)

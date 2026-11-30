@@ -57,18 +57,56 @@ class EnvTests(unittest.TestCase):
             self.assertEqual(helpers.read_env(path)["C"], 'a"b')
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
-    def test_refresh_api_keys(self):
+    def test_refresh_global_env(self):
         with tempfile.TemporaryDirectory() as tmp:
-            path = pathlib.Path(tmp) / ".env"
-            helpers.write_env(path, {"OPENAI_API_KEY": "old", "KEEP": "yes"})
-            with mock.patch.dict(os.environ, {"OPENAI_API_KEY": "new"}, clear=False):
-                helpers.refresh_api_keys(path)
-            values = helpers.read_env(path)
-            self.assertEqual(values["OPENAI_API_KEY"], "new")
-            self.assertEqual(values["KEEP"], "yes")
-            with mock.patch.dict(os.environ, {}, clear=True):
-                helpers.refresh_api_keys(path)
-            self.assertNotIn("OPENAI_API_KEY", helpers.read_env(path))
+            path = pathlib.Path(tmp) / "opencode.env"
+            with mock.patch.object(constants, "GLOBAL_ENV_PATH", path):
+                with mock.patch.dict(os.environ, {"OPENAI_API_KEY": "new"}, clear=False):
+                    helpers.refresh_global_env()
+                values = helpers.read_env(path)
+                self.assertEqual(values["OPENAI_API_KEY"], "new")
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                with mock.patch.dict(os.environ, {}, clear=True):
+                    helpers.refresh_global_env()
+                self.assertEqual(
+                    helpers.read_env(path)["OPENAI_API_KEY"], "new"
+                )
+
+    def test_migrate_project_api_keys(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            workspace = root / "project"
+            (workspace / ".sandbox-code").mkdir(parents=True)
+            project = workspace / ".sandbox-code" / ".env"
+            global_env = root / "opencode.env"
+            helpers.write_env(project, {
+                "OPENAI_API_KEY": "project",
+                "ANTHROPIC_API_KEY": "project-anthropic",
+                "KEEP": "yes",
+            })
+            helpers.write_env(global_env, {"OPENAI_API_KEY": "global"})
+            with mock.patch.object(constants, "GLOBAL_ENV_PATH", global_env):
+                helpers.migrate_project_api_keys(workspace)
+            migrated = helpers.read_env(global_env)
+            self.assertEqual(migrated["OPENAI_API_KEY"], "global")
+            self.assertEqual(migrated["ANTHROPIC_API_KEY"], "project-anthropic")
+            remaining = helpers.read_env(project)
+            self.assertNotIn("OPENAI_API_KEY", remaining)
+            self.assertNotIn("ANTHROPIC_API_KEY", remaining)
+            self.assertEqual(remaining["KEEP"], "yes")
+
+    def test_compose_global_env_detection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            workspace = root / "project"
+            (workspace / ".sandbox-code").mkdir(parents=True)
+            global_env = root / "opencode.env"
+            with mock.patch.object(constants, "GLOBAL_ENV_PATH", global_env):
+                compose = helpers.compose_path(workspace)
+                compose.write_text("services: {}\n")
+                self.assertFalse(helpers.compose_includes_global_env(workspace))
+                compose.write_text(f"env_file:\n  - {global_env}\n")
+                self.assertTrue(helpers.compose_includes_global_env(workspace))
 
 
 class AddressTests(unittest.TestCase):

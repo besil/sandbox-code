@@ -83,6 +83,7 @@ def _show_logs(workspace: pathlib.Path) -> None:
 def cmd_build(args) -> int:
     workspace = helpers.project_root(args.workspace)
     _require_initialized(workspace)
+    helpers.refresh_global_env()
 
     config = _run(workspace, "config", "-q", capture=True)
     if config.returncode != 0:
@@ -114,8 +115,16 @@ def cmd_run(args) -> int:
     workspace = helpers.project_root(args.workspace)
     _require_initialized(workspace)
 
-    env_path = helpers.env_path(workspace)
-    helpers.refresh_api_keys(env_path)
+    helpers.refresh_global_env()
+    if helpers.compose_includes_global_env(workspace):
+        helpers.migrate_project_api_keys(workspace)
+    else:
+        print(
+            "[WARNING] This Compose file does not include the global env file; "
+            "project API keys are left in .env. Run 'sandbox-code init --force' "
+            "to enable global API keys.",
+            file=sys.stderr,
+        )
     env = _env(workspace)
     if not env.get("OPENCODE_PASSWORD"):
         raise helpers.SandboxError("OPENCODE_PASSWORD is missing from .env; re-run init --force.")

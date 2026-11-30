@@ -73,7 +73,7 @@ or `host` command.
 ```
 .sandbox-code/
   docker-compose.yml   # stack, mounts, ports, network, health check
-  .env                 # 0600: password, bind, port, API keys, mode flags
+  .env                 # 0600: password, bind, port, mode flags
   entrypoint.sh        # init script + openspec init + exec opencode serve
   sandbox-init.sh      # created from the template by default; --no-init skips it
   allowlist.txt        # isolated egress allowlist
@@ -85,6 +85,7 @@ Host state:
 ```
 ~/.config/sandbox-code/
   opencode-config/                 # shared config, seeded once
+  opencode.env                     # global API keys (0600)
   opencode-data/projects/<hash>/   # per-project sessions/credentials/markers
   serve/<hash>/                    # legacy egress state, removed by clean
   gitmirror/                       # disposable --no-git repos
@@ -151,6 +152,10 @@ proxy and forwarder are required.
   with 500 (#52394).
 - **Empty allowlist:** isolated projects cannot reach a model until
   `init --allow` adds the provider domain. Warnings appear in `init` and `run`.
+- **Global API keys:** provider keys live in
+  `~/.config/sandbox-code/opencode.env` (0600), not in project `.env`.
+  `init` seeds it; `run` refreshes keys present in the host environment and
+  preserves keys already in the file. Project `.env` keys are migrated once.
 - **Default password:** new projects use `sandbox-code`. `init`, `run`, and
   `status` warn while it is in use; change it with `init --force --password
   <secret>`.

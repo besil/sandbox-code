@@ -6,6 +6,7 @@ import pathlib
 HOME = pathlib.Path.home()
 SANDBOX_HOME = HOME / ".config" / "sandbox-code"
 CONFIG_DIR = SANDBOX_HOME / "opencode-config"
+GLOBAL_ENV_PATH = SANDBOX_HOME / "opencode.env"
 DATA_ROOT = SANDBOX_HOME / "opencode-data" / "projects"
 SERVE_ROOT = SANDBOX_HOME / "serve"
 GITMIRROR_DIR = SANDBOX_HOME / "gitmirror"

@@ -155,11 +155,7 @@ def _build_env(settings: dict, existing_env: dict[str, str]) -> dict[str, str]:
     values["SANDBOX_CONFIG_DIR"] = str(settings["config_dir"])
 
     for key in constants.API_KEY_VARS:
-        current = os.environ.get(key, "")
-        if current:
-            values[key] = current
-        else:
-            values.pop(key, None)
+        values.pop(key, None)
     return values
 
 
@@ -225,6 +221,9 @@ def run(args) -> int:
     )
     helpers.entrypoint_path(workspace).chmod(0o755)
 
+    helpers.refresh_global_env()
+    helpers.migrate_project_api_keys(workspace)
+
     helpers.write_env(
         helpers.env_path(workspace),
         _build_env(settings, existing_env),
@@ -249,6 +248,7 @@ def run(args) -> int:
     _info(f"Initialized {workspace}")
     _info(f"Compose:    {helpers.compose_path(workspace)}")
     _info(f"Environment:{helpers.env_path(workspace)}")
+    _info(f"Global env: {helpers.global_env_path()}")
     _info(f"Entrypoint: {helpers.entrypoint_path(workspace)}")
     _info(f"Server:     {helpers.primary_url(settings['bind'], settings['port'])}")
     _info(f"Password:   {settings['password']}")

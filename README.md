@@ -42,6 +42,38 @@ OPENCODE_PASSWORD=<password> opencode --server http://127.0.0.1:4096
 
 Or open the web UI in a browser and authenticate with the password.
 
+## API keys
+
+Provider API keys are stored once per host:
+
+```
+~/.config/sandbox-code/opencode.env
+```
+
+Mode `0600`, one `KEY=VALUE` per line:
+
+```dotenv
+OPENAI_API_KEY=sk-...
+ANTHROPIC_API_KEY=sk-ant-...
+DEEPSEEK_API_KEY=...
+OPENROUTER_API_KEY=...
+```
+
+- `sandbox-code init` creates and seeds it from the host environment.
+- `sandbox-code run` refreshes keys that are present in the host environment.
+- Keys already in the file but absent from the shell are preserved.
+- Every generated Compose file includes it after `.sandbox-code/.env`, so the global value wins on duplicates.
+- Project `.env` contains no provider API keys.
+- Existing project keys are migrated once on the next `init`/`run`.
+
+Existing projects generated before this behavior need:
+
+```bash
+sandbox-code init --force
+```
+
+to regenerate the Compose file with the global `env_file` entry.
+
 ## Commands
 
 | Command | Description |
@@ -53,7 +85,7 @@ Or open the web UI in a browser and authenticate with the password.
 | `logs` | Stream logs; `-f` follows, `--tail N`, `--service NAME` |
 | `status` | Show container state, health, URLs, password, allowlist size |
 | `clean` | Remove the stack and generated files; keeps `sandbox-init.sh` |
-| `reset` | Delete `~/.config/sandbox-code` (config, data, mirrors, egress state) |
+| `reset` | Delete `~/.config/sandbox-code` (config, data, mirrors, egress state, global env) |
 | `version` | Print the image's OpenCode and OpenSpec versions |
 
 `sandbox-code` with no subcommand behaves as `run`. `sandbox-code pair` is not a command.
@@ -104,7 +136,7 @@ All generated project files live in `.sandbox-code/`:
 | File | Purpose |
 |---|---|
 | `docker-compose.yml` | The full stack: services, mounts, ports, network, health check |
-| `.env` | Password, bind, port, API keys, mode flags (mode 0600) |
+| `.env` | Password, bind, port, mode flags (mode 0600) |
 | `entrypoint.sh` | Runs the init script and OpenSpec setup, then `opencode serve` |
 | `sandbox-init.sh` | Created from the template by default; edit it for project dependencies |
 | `allowlist.txt` | Isolated egress allowlist (created with `--isolated`) |
@@ -236,13 +268,14 @@ The image installs both `@opencode/cli` and `@fission-ai/openspec`. `init --open
 - `--ssh` and `--github` deliberately punch holes in the sandbox. Do not combine them with unsupervised runs on untrusted input.
 - The isolated profile reduces filesystem and network exposure but is not a kernel-hard boundary. For stronger isolation, run Docker inside a Linux VM or use a gVisor/Kata runtime.
 - `.sandbox-code/` is **trusted project input** and is mounted read-only inside the container. The agent can read the Compose file, allowlist, Squid config, init script, and `.env`, but cannot modify them. Host-side edits remain trusted input; review them before restarting an unsupervised agent. The mount protects writes, not confidentiality.
-- API keys forwarded into the container are readable by the agent. Use scoped keys and rotate them if a run is compromised.
+- API keys in `~/.config/sandbox-code/opencode.env` and the container are readable by the agent. Use scoped keys and rotate them if a run is compromised.
 
 ## Data and reset
 
 | Host path | Holds |
 |---|---|
 | `~/.config/sandbox-code/opencode-config/` | Shared OpenCode config |
+| `~/.config/sandbox-code/opencode.env` | Global API keys (mode 0600) |
 | `~/.config/sandbox-code/opencode-data/projects/<hash>/` | Per-project sessions, credentials, init markers |
 | `<project>/.sandbox-code/` | Generated stack, allowlist, Squid config, init script |
 | `~/.config/sandbox-code/gitmirror/` | Disposable `--no-git` repositories |
@@ -267,6 +300,7 @@ Existing global config is preserved. If it already exists, the new unsupervised 
 - **The agent cannot reach a model in isolated mode** — the allowlist is empty or missing the provider domain. Add it with `sandbox-code init --allow <domain>`, then `sandbox-code run`.
 - **Package installs fail during init** — add the package registry domains (`archive.ubuntu.com`, `security.ubuntu.com`, `registry.npmjs.org`, etc.) to the allowlist.
 - **`run` times out** — inspect `sandbox-code logs`, then `sandbox-code logs --service egress-proxy`. A failed init script also stops the server.
+- **API keys are missing in a project** — they should be in `~/.config/sandbox-code/opencode.env`; run `sandbox-code run` to refresh, or add them to that file directly.
 - **Port already in use** — re-run `init --force --port <free-port>` or stop the other process.
 - **Docker 29+ warning** — the isolated stack falls back to `internal: true`; host services on the bridge gateway may be reachable. Upgrade Docker for `gateway_mode_ipv4: isolated`.
 - **Host TUI opens the wrong project** — connect without a directory argument. The client falls back to `/workspace` when the host path is unavailable in the container.

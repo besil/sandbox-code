@@ -133,6 +133,7 @@ def render_compose(cfg: ComposeConfig) -> str:
     lines.extend([
         "    env_file:",
         "      - \".env\"",
+        f"      - {_q(constants.GLOBAL_ENV_PATH)}",
         "    environment:",
         "      HOME: \"/home/ubuntu\"",
     ])

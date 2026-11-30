@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import io
+import os
 import pathlib
 import subprocess
 import tempfile
@@ -43,6 +44,10 @@ class RuntimeTests(unittest.TestCase):
         self.project = self.root / "project"
         (self.project / constants.SANDBOX_DIR).mkdir(parents=True)
         self.project = self.project.resolve()
+        self.global_env = self.root / "opencode.env"
+        self.patch_global = mock.patch.object(constants, "GLOBAL_ENV_PATH", self.global_env)
+        self.patch_global.start()
+        self.addCleanup(self.patch_global.stop)
         self.config = self.root / "config"
         self.data = self.root / "data"
         self.config.mkdir()
@@ -84,6 +89,17 @@ class RuntimeTests(unittest.TestCase):
         self.assertIn("Password:  secret", output)
         self.assertIn("Client:", output)
         self.assertIn("--remove-orphans", fake.call_args.args)
+
+    def test_run_refreshes_global_env(self):
+        fake = mock.Mock(return_value=result(0))
+        with mock.patch("sandboxcode.runtime._run", fake), \
+                mock.patch.dict(os.environ, {"OPENAI_API_KEY": "runtime-key"}), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(runtime.cmd_run(make_args(self.project, no_wait=True)), 0)
+        self.assertEqual(
+            helpers.read_env(self.global_env).get("OPENAI_API_KEY"),
+            "runtime-key",
+        )
 
     def test_default_password_warning(self):
         values = helpers.read_env(helpers.env_path(self.project))

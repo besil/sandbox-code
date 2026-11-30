@@ -117,6 +117,13 @@ def is_initialized(workspace: pathlib.Path) -> bool:
     return compose_path(workspace).is_file()
 
 
+def compose_includes_global_env(workspace: pathlib.Path) -> bool:
+    path = compose_path(workspace)
+    if not path.is_file():
+        return False
+    return str(constants.GLOBAL_ENV_PATH) in path.read_text()
+
+
 # ---------------------------------------------------------------------------
 # env files
 # ---------------------------------------------------------------------------
@@ -156,23 +163,47 @@ def write_env(path: pathlib.Path, values: dict[str, str]) -> None:
     path.chmod(0o600)
 
 
-def refresh_api_keys(path: pathlib.Path) -> None:
-    """Update known API-key entries from the current host environment."""
-    if not path.is_file():
-        return
+def global_env_path() -> pathlib.Path:
+    return constants.GLOBAL_ENV_PATH
+
+
+def strip_api_keys(values: dict[str, str]) -> dict[str, str]:
+    """Remove known provider API keys from an env mapping."""
+    return {key: value for key, value in values.items()
+            if key not in constants.API_KEY_VARS}
+
+
+def refresh_global_env() -> None:
+    """Update known API-key entries in the host-global env file."""
+    path = constants.GLOBAL_ENV_PATH
     values = read_env(path)
-    changed = False
+    changed = not path.exists()
     for key in constants.API_KEY_VARS:
         current = os.environ.get(key, "")
-        if current:
-            if values.get(key) != current:
-                values[key] = current
-                changed = True
-        elif key in values:
-            del values[key]
+        if current and values.get(key) != current:
+            values[key] = current
             changed = True
     if changed:
         write_env(path, values)
+
+
+def migrate_project_api_keys(workspace: pathlib.Path) -> None:
+    """Move known API keys from a project env to the global env file."""
+    path = env_path(workspace)
+    if not path.is_file():
+        return
+    project = read_env(path)
+    migrated = {key: project[key] for key in constants.API_KEY_VARS
+                if project.get(key)}
+    if not migrated:
+        return
+    global_values = read_env(constants.GLOBAL_ENV_PATH)
+    for key, value in migrated.items():
+        if not global_values.get(key):
+            global_values[key] = value
+        project.pop(key, None)
+    write_env(constants.GLOBAL_ENV_PATH, global_values)
+    write_env(path, project)
 
 
 # ---------------------------------------------------------------------------
