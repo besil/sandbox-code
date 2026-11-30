@@ -7,7 +7,7 @@ Defines the command-line surface and lifecycle for initializing, building, runni
 ## Requirements
 
 ### Requirement: Command surface
-The CLI SHALL provide `init`, `build`, `run`, `stop`, `logs`, `status`, `clean`, `reset`, and `version`. With no subcommand, it SHALL behave as `run`. It SHALL NOT provide client pairing, connection, or TUI commands.
+The CLI SHALL provide `init`, `build`, `run`, `stop`, `logs`, `status`, `features`, `clean`, `reset`, and `version`. With no subcommand, it SHALL behave as `run`. It SHALL NOT provide client pairing, connection, or TUI commands.
 
 #### Scenario: Default command
 - **WHEN** the user runs `sandbox-code` with no subcommand in an initialized project
@@ -16,6 +16,21 @@ The CLI SHALL provide `init`, `build`, `run`, `stop`, `logs`, `status`, `clean`,
 #### Scenario: Unknown client command
 - **WHEN** the user runs `sandbox-code pair`
 - **THEN** the CLI reports an unknown command and exits non-zero
+
+### Requirement: Features inspection
+`sandbox-code features` SHALL print the enabled project options without starting or stopping the stack. It SHALL report SSH, GitHub, no-git, isolation, init-script state, OpenSpec, bind/port, image, data/config paths, and allowlist count when isolated. It MUST require an initialized project.
+
+#### Scenario: Default project
+- **WHEN** the user runs `sandbox-code features` in an initialized project
+- **THEN** it prints the enabled and disabled features without invoking Docker
+
+#### Scenario: Isolated project
+- **WHEN** the project uses the isolated profile
+- **THEN** it prints the allowlist count and path
+
+#### Scenario: Uninitialized project
+- **WHEN** `.sandbox-code/docker-compose.yml` is missing
+- **THEN** the command exits non-zero and instructs the user to run `sandbox-code init`
 
 ### Requirement: Initialized project required
 `run`, `build`, `stop`, `logs`, `status`, and `clean` SHALL require an initialized project containing `.sandbox-code/docker-compose.yml`. If it is missing, the CLI SHALL exit non-zero and instruct the user to run `sandbox-code init`.

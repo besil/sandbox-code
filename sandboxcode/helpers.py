@@ -124,6 +124,37 @@ def compose_includes_global_env(workspace: pathlib.Path) -> bool:
     return str(constants.GLOBAL_ENV_PATH) in path.read_text()
 
 
+def detect_features(workspace: pathlib.Path) -> dict[str, object]:
+    """Return the enabled project features without touching Docker."""
+    env = read_env(env_path(workspace))
+    compose_file = compose_path(workspace)
+    compose = compose_file.read_text() if compose_file.is_file() else ""
+
+    def flag(name: str) -> bool:
+        return env.get(name) == "1"
+
+    isolated = flag("SANDBOX_ISOLATED") or "egress-proxy:" in compose
+    no_init = flag("SANDBOX_NO_INIT")
+    return {
+        "project": str(workspace),
+        "container": container_name(workspace),
+        "image": env.get("SANDBOX_IMAGE", "sandbox-code:latest"),
+        "bind": env.get("SANDBOX_BIND", constants.DEFAULT_BIND),
+        "port": int(env.get("SANDBOX_PORT", constants.DEFAULT_PORT)),
+        "ssh": flag("SANDBOX_SSH") or 'target: "/home/ubuntu/.ssh"' in compose,
+        "github": flag("SANDBOX_GITHUB") or 'target: "/home/ubuntu/.config/gh"' in compose,
+        "no_git": flag("SANDBOX_NO_GIT") or "/workspace/.git" in compose,
+        "isolated": isolated,
+        "init_script": (not no_init) and init_script_path(workspace).is_file(),
+        "init_script_path": str(init_script_path(workspace)),
+        "openspec": flag("SANDBOX_OPENSPEC"),
+        "allowlist_count": len(read_allowlist(workspace)) if isolated else 0,
+        "allowlist_path": str(allowlist_path(workspace)),
+        "data_dir": env.get("SANDBOX_DATA_DIR", str(data_dir(workspace))),
+        "config_dir": env.get("SANDBOX_CONFIG_DIR", str(constants.CONFIG_DIR)),
+    }
+
+
 # ---------------------------------------------------------------------------
 # env files
 # ---------------------------------------------------------------------------

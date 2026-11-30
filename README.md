@@ -84,11 +84,41 @@ to regenerate the Compose file with the global `env_file` entry.
 | `stop` | Stop the stack; `--down` removes the containers |
 | `logs` | Stream logs; `-f` follows, `--tail N`, `--service NAME` |
 | `status` | Show container state, health, URLs, password, allowlist size |
+| `features` | Show enabled project features (SSH, GitHub, no-git, isolation, init, OpenSpec) |
 | `clean` | Remove the stack and generated files; keeps `sandbox-init.sh` |
 | `reset` | Delete `~/.config/sandbox-code` (config, data, mirrors, egress state, global env) |
 | `version` | Print the image's OpenCode and OpenSpec versions |
 
 `sandbox-code` with no subcommand behaves as `run`. `sandbox-code pair` is not a command.
+
+## Inspecting features
+
+`features` prints the project configuration without starting or stopping the
+stack:
+
+```bash
+sandbox-code features -w ~/Developer/myapp
+```
+
+```text
+Project:     /Users/besil/Developer/myapp
+Container:   sandbox-code-myapp-1a2b3c4d
+Image:       sandbox-code:latest
+Bind:        0.0.0.0:4096
+
+SSH:         disabled
+GitHub:      disabled
+No-git:      enabled
+Isolated:    disabled
+Init:        enabled  (…/.sandbox-code/sandbox-init.sh)
+OpenSpec:    disabled
+Allowlist:   not isolated
+
+Data:        ~/.config/sandbox-code/opencode-data/projects/1a2b3c4d
+Config:      ~/.config/sandbox-code/opencode-config
+```
+
+It works while the stack is stopped and does not require a Docker daemon.
 
 ## `init`
 

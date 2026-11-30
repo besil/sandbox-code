@@ -96,6 +96,9 @@ class InitTests(unittest.TestCase):
         self.assertEqual(values["OPENCODE_PASSWORD"], constants.DEFAULT_PASSWORD)
         self.assertEqual(values["SANDBOX_ISOLATED"], "0")
         self.assertTrue(self.global_env.is_file())
+        self.assertEqual(values["SANDBOX_SSH"], "0")
+        self.assertEqual(values["SANDBOX_GITHUB"], "0")
+        self.assertEqual(values["SANDBOX_NO_GIT"], "0")
         for key in constants.API_KEY_VARS:
             self.assertNotIn(key, values)
 
@@ -169,6 +172,9 @@ class InitTests(unittest.TestCase):
         self.assertIn('target: "/home/ubuntu/.ssh"', compose)
         self.assertIn('read_only: true', compose)
         self.assertIn('target: "/home/ubuntu/.config/gh"', compose)
+        values = helpers.read_env(helpers.env_path(self.project))
+        self.assertEqual(values["SANDBOX_SSH"], "1")
+        self.assertEqual(values["SANDBOX_GITHUB"], "1")
 
     def test_missing_ssh_warns_without_mount(self):
         missing = self.root / "missing-ssh"
@@ -179,6 +185,10 @@ class InitTests(unittest.TestCase):
             self.assertEqual(init_cmd.run(self.args(ssh=True)), 0)
         self.assertIn("skipping the SSH mount", stderr.getvalue())
         self.assertNotIn('target: "/home/ubuntu/.ssh"', helpers.compose_path(self.project).read_text())
+        self.assertEqual(
+            helpers.read_env(helpers.env_path(self.project))["SANDBOX_SSH"],
+            "0",
+        )
 
     def test_init_script_created_by_default(self):
         self.assertEqual(init_cmd.run(self.args()), 0)
@@ -200,6 +210,10 @@ class InitTests(unittest.TestCase):
             self.assertEqual(init_cmd.run(self.args(no_git=True)), 0)
         compose = helpers.compose_path(self.project).read_text()
         self.assertIn("/workspace/.git", compose)
+        self.assertEqual(
+            helpers.read_env(helpers.env_path(self.project))["SANDBOX_NO_GIT"],
+            "1",
+        )
 
     def test_config_is_not_overwritten(self):
         self.config.mkdir(parents=True)

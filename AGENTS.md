@@ -61,6 +61,7 @@ sandbox-code -> sandbox-code.py -> sandboxcode.cli
 | `stop` | `docker compose stop`; `--down` removes containers |
 | `logs` | `-f`, `--tail`, `--service` |
 | `status` | Compose state, `/api/info` health, URL, password, allowlist size |
+| `features` | Enabled project features: SSH, GitHub, no-git, isolation, init script, OpenSpec, allowlist |
 | `clean` | Remove stack + generated files; keeps `sandbox-init.sh`; `--purge-data` |
 | `reset` | Remove `~/.config/sandbox-code`; requires `--yes` in non-interactive use |
 | `version` | Runs `opencode --version` and `openspec --version` in the image |

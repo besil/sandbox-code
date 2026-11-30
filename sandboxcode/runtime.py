@@ -238,6 +238,38 @@ def cmd_status(args) -> int:
     return 0 if ok else 1
 
 
+def cmd_features(args) -> int:
+    workspace = helpers.project_root(args.workspace)
+    _require_initialized(workspace)
+    features = helpers.detect_features(workspace)
+
+    def line(label: str, value: object) -> None:
+        print(f"{label:<12} {value}")
+
+    line("Project:", features["project"])
+    line("Container:", features["container"])
+    line("Image:", features["image"])
+    line("Bind:", f"{features['bind']}:{features['port']}")
+    print()
+    line("SSH:", "enabled" if features["ssh"] else "disabled")
+    line("GitHub:", "enabled" if features["github"] else "disabled")
+    line("No-git:", "enabled" if features["no_git"] else "disabled")
+    line("Isolated:", "enabled" if features["isolated"] else "disabled")
+    if features["init_script"]:
+        line("Init:", f"enabled  ({features['init_script_path']})")
+    else:
+        line("Init:", "disabled")
+    line("OpenSpec:", "enabled" if features["openspec"] else "disabled")
+    if features["isolated"]:
+        line("Allowlist:", f"{features['allowlist_count']} domains ({features['allowlist_path']})")
+    else:
+        line("Allowlist:", "not isolated")
+    print()
+    line("Data:", features["data_dir"])
+    line("Config:", features["config_dir"])
+    return 0
+
+
 def cmd_clean(args) -> int:
     workspace = helpers.project_root(args.workspace)
     _require_initialized(workspace)

@@ -153,6 +153,10 @@ def _build_env(settings: dict, existing_env: dict[str, str]) -> dict[str, str]:
     values["SANDBOX_OPENSPEC"] = "1" if settings["openspec"] else "0"
     values["SANDBOX_DATA_DIR"] = str(settings["data_dir"])
     values["SANDBOX_CONFIG_DIR"] = str(settings["config_dir"])
+    values["SANDBOX_SSH"] = "1" if settings["ssh_dir"] is not None else "0"
+    values["SANDBOX_GITHUB"] = "1" if settings["gh_dir"] is not None else "0"
+    values["SANDBOX_NO_GIT"] = "1" if settings["no_git"] else "0"
+    values["SANDBOX_IMAGE"] = settings["image"]
 
     for key in constants.API_KEY_VARS:
         values.pop(key, None)

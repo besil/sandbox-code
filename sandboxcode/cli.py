@@ -137,6 +137,9 @@ def build_parser() -> argparse.ArgumentParser:
     status_parser = sub.add_parser("status", help="Show server health and connection details")
     _add_workspace(status_parser)
 
+    features_parser = sub.add_parser("features", help="Show enabled project features")
+    _add_workspace(features_parser)
+
     clean_parser = sub.add_parser("clean", help="Remove the stack and generated files")
     _add_workspace(clean_parser)
     clean_parser.add_argument(
@@ -171,6 +174,7 @@ def main(argv: list[str] | None = None) -> int:
         "stop": runtime.cmd_stop,
         "logs": runtime.cmd_logs,
         "status": runtime.cmd_status,
+        "features": runtime.cmd_features,
         "clean": runtime.cmd_clean,
         "reset": runtime.cmd_reset,
         "version": runtime.cmd_version,
