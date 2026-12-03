@@ -178,9 +178,6 @@ class AllowlistTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = pathlib.Path(self.tmp.name)
-        self.patch = mock.patch.object(constants, "SERVE_ROOT", self.root / "serve")
-        self.patch.start()
-        self.addCleanup(self.patch.stop)
 
     def test_domains_and_squid(self):
         workspace = self.root / "project"

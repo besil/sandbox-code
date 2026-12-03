@@ -48,7 +48,7 @@ Or open the web UI in a browser and authenticate with the password.
 Provider API keys are stored once per host:
 
 ```
-~/.config/sandbox-code/opencode.env
+~/.sandbox-code/config/opencode.env
 ```
 
 Mode `0600`, one `KEY=VALUE` per line:
@@ -87,7 +87,7 @@ to regenerate the Compose file with the global `env_file` entry.
 | `status` | Show container state, health, URLs, password, egress list size |
 | `features` | Show enabled project features (SSH, GitHub, no-git, hardening, egress mode, init, OpenSpec) |
 | `clean` | Remove the stack and generated files; keeps `sandbox-init.sh` |
-| `reset` | Delete `~/.config/sandbox-code` (config, data, mirrors, egress state, global env) |
+| `reset` | Delete `~/.sandbox-code` (config, OpenCode config/data, mirrors, global env) |
 | `version` | Print the image's OpenCode and OpenSpec versions |
 
 `sandbox-code` with no subcommand behaves as `run`. `sandbox-code pair` is not a command.
@@ -116,8 +116,8 @@ Init:        enabled  (…/.sandbox-code/sandbox-init.sh)
 OpenSpec:    disabled
 Egress list: none (direct)
 
-Data:        ~/.config/sandbox-code/opencode-data/projects/1a2b3c4d
-Config:      ~/.config/sandbox-code/opencode-config
+Data:        ~/.sandbox-code/opencode/data/projects/1a2b3c4d
+Config:      ~/.sandbox-code/opencode/config
 ```
 
 With a proxy egress mode, `Egress list` shows the count and path, for example:
@@ -322,19 +322,29 @@ The image installs both `@opencode/cli` and `@fission-ai/openspec`. `init --open
 - `--ssh` and `--github` deliberately punch holes in the sandbox. Do not combine them with unsupervised runs on untrusted input.
 - The proxy egress modes reduce filesystem and network exposure but are not a kernel-hard boundary. For stronger isolation, run Docker inside a Linux VM or use a gVisor/Kata runtime.
 - `.sandbox-code/` is **trusted project input** and is mounted read-only inside the container. The agent can read the Compose file, egress lists, Squid config, init script, and `.env`, but cannot modify them. Host-side edits remain trusted input; review them before restarting an unsupervised agent. The mount protects writes, not confidentiality.
-- API keys in `~/.config/sandbox-code/opencode.env` and the container are readable by the agent. Use scoped keys and rotate them if a run is compromised.
+- API keys in `~/.sandbox-code/config/opencode.env` and the container are readable by the agent. Use scoped keys and rotate them if a run is compromised.
 
 ## Data and reset
 
 | Host path | Holds |
 |---|---|
-| `~/.config/sandbox-code/opencode-config/` | Shared OpenCode config |
-| `~/.config/sandbox-code/opencode.env` | Global API keys (mode 0600) |
-| `~/.config/sandbox-code/opencode-data/projects/<hash>/` | Per-project sessions, credentials, init markers |
+| `~/.sandbox-code/config/opencode.env` | Global API keys (mode 0600) |
+| `~/.sandbox-code/opencode/config/` | Shared OpenCode config |
+| `~/.sandbox-code/opencode/data/projects/<hash>/` | Per-project sessions, credentials, init markers |
 | `<project>/.sandbox-code/` | Generated stack, egress lists, Squid config, init script |
-| `~/.config/sandbox-code/gitmirror/` | Disposable `--no-git` repositories |
+| `~/.sandbox-code/gitmirror/` | Disposable `--no-git` repositories |
 
 `sandbox-code clean` removes the stack and generated project files. `sandbox-code clean --purge-data` also removes the project's sessions. `sandbox-code reset` removes all host-side sandbox-code state.
+
+### Moving from `~/.config/sandbox-code`
+
+Host state now lives in `~/.sandbox-code`. The old path is not read, migrated, or cleaned automatically. Back up anything you need, remove the old directory, and re-initialize each project:
+
+```bash
+cp -a ~/.config/sandbox-code ~/sandbox-code-backup   # optional backup
+rm -rf ~/.config/sandbox-code
+sandbox-code init --force                            # in each project
+```
 
 ## Migrating from the TUI-based version
 
@@ -347,14 +357,14 @@ sandbox-code build
 sandbox-code run
 ```
 
-Existing global config is preserved. If it already exists, the new unsupervised permission rules are not applied automatically; add them manually or run `sandbox-code reset` and re-init.
+Existing host state under `~/.config/sandbox-code` is not migrated; move it as described in "Moving from `~/.config/sandbox-code`" above. If `~/.sandbox-code` already exists, the new unsupervised permission rules are not applied automatically; add them manually or run `sandbox-code reset` and re-init.
 
 ## Troubleshooting
 
 - **The agent cannot reach a model in allowlist mode** — the allowlist is empty or missing the provider domain. Add it with `sandbox-code init --allow <domain>`, then `sandbox-code run`.
 - **Package installs fail during init** — add the package registry domains (`archive.ubuntu.com`, `security.ubuntu.com`, `registry.npmjs.org`, etc.) to the allowlist.
 - **`run` times out** — inspect `sandbox-code logs`, then `sandbox-code logs --service egress-proxy`. A failed init script also stops the server.
-- **API keys are missing in a project** — they should be in `~/.config/sandbox-code/opencode.env`; run `sandbox-code run` to refresh, or add them to that file directly.
+- **API keys are missing in a project** — they should be in `~/.sandbox-code/config/opencode.env`; run `sandbox-code run` to refresh, or add them to that file directly.
 - **Port already in use** — re-run `init --force --port <free-port>` or stop the other process.
 - **Docker 29+ warning** — the proxy stack falls back to `internal: true`; host services on the bridge gateway may be reachable. Upgrade Docker for `gateway_mode_ipv4: isolated`.
 - **Host TUI opens the wrong project** — connect without a directory argument. The client falls back to `/workspace` when the host path is unavailable in the container.

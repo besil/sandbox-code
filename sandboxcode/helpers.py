@@ -80,11 +80,6 @@ def data_dir(workspace: pathlib.Path) -> pathlib.Path:
     return constants.DATA_ROOT / workspace_hash(workspace)
 
 
-def serve_dir(workspace: pathlib.Path) -> pathlib.Path:
-    """Legacy host-side egress directory; used only for cleanup."""
-    return constants.SERVE_ROOT / workspace_hash(workspace)
-
-
 def sb_dir(workspace: pathlib.Path) -> pathlib.Path:
     return workspace / constants.SANDBOX_DIR
 
@@ -130,6 +125,24 @@ def compose_includes_global_env(workspace: pathlib.Path) -> bool:
     if not path.is_file():
         return False
     return str(constants.GLOBAL_ENV_PATH) in path.read_text()
+
+
+def _is_under(path: str, root: pathlib.Path) -> bool:
+    try:
+        candidate = pathlib.Path(path).expanduser().resolve()
+        parent = root.expanduser().resolve()
+    except (OSError, RuntimeError):
+        return False
+    return candidate == parent or parent in candidate.parents
+
+
+def legacy_state_paths(workspace: pathlib.Path) -> list[str]:
+    """Return recorded env keys whose path points under the legacy root."""
+    env = read_env(env_path(workspace))
+    return [
+        key for key in ("SANDBOX_CONFIG_DIR", "SANDBOX_DATA_DIR")
+        if env.get(key) and _is_under(env[key], constants.LEGACY_SANDBOX_HOME)
+    ]
 
 
 def detect_features(workspace: pathlib.Path) -> dict[str, object]:

@@ -59,11 +59,7 @@ class InitTests(unittest.TestCase):
         self.project.mkdir()
         self.config = self.root / "config"
         self.data = self.root / "data"
-        self.serve = self.root / "serve"
         self.global_env = self.root / "opencode.env"
-        self.patch_serve = mock.patch.object(constants, "SERVE_ROOT", self.serve)
-        self.patch_serve.start()
-        self.addCleanup(self.patch_serve.stop)
         self.patch_global = mock.patch.object(constants, "GLOBAL_ENV_PATH", self.global_env)
         self.patch_global.start()
         self.addCleanup(self.patch_global.stop)
@@ -154,6 +150,34 @@ class InitTests(unittest.TestCase):
             helpers.read_env(helpers.env_path(self.project))["OPENCODE_PASSWORD"],
             password,
         )
+
+    def test_force_rewrites_legacy_state_paths(self):
+        helpers.sb_dir(self.project).mkdir(parents=True, exist_ok=True)
+        helpers.write_env(helpers.env_path(self.project), {
+            "OPENCODE_PASSWORD": "secret",
+            "SANDBOX_CONFIG_DIR": str(constants.LEGACY_SANDBOX_HOME / "opencode-config"),
+            "SANDBOX_DATA_DIR": str(constants.LEGACY_SANDBOX_HOME / "opencode-data"),
+        })
+        new_home = self.root / ".sandbox-code"
+        config_dir = new_home / "opencode" / "config"
+        data_root = new_home / "opencode" / "data" / "projects"
+        with mock.patch.object(constants, "CONFIG_DIR", config_dir), \
+                mock.patch.object(constants, "DATA_ROOT", data_root), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(
+                init_cmd.run(self.args(force=True, config_dir=None, data_dir=None)),
+                0,
+            )
+        values = helpers.read_env(helpers.env_path(self.project))
+        self.assertEqual(values["SANDBOX_CONFIG_DIR"], str(config_dir))
+        self.assertEqual(
+            values["SANDBOX_DATA_DIR"],
+            str(data_root / helpers.workspace_hash(self.project)),
+        )
+        self.assertNotIn(str(constants.LEGACY_SANDBOX_HOME),
+                         values["SANDBOX_CONFIG_DIR"])
+        self.assertNotIn(str(constants.LEGACY_SANDBOX_HOME),
+                         values["SANDBOX_DATA_DIR"])
 
     def test_port_in_use_rejected(self):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:

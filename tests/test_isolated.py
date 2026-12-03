@@ -15,9 +15,6 @@ class IsolatedComposeTests(unittest.TestCase):
         self.root = pathlib.Path(self.tmp.name)
         self.workspace = self.root / "project"
         self.workspace.mkdir()
-        self.patch = mock.patch.object(constants, "SERVE_ROOT", self.root / "serve")
-        self.patch.start()
-        self.addCleanup(self.patch.stop)
 
     def config(self, **overrides):
         values = dict(
@@ -30,7 +27,7 @@ class IsolatedComposeTests(unittest.TestCase):
             bind="127.0.0.1",
             port=4599,
             egress_mode="allowlist",
-            squid_conf=self.root / "serve" / "squid.conf",
+            squid_conf=self.root / "squid.conf",
             gateway_mode=True,
         )
         values.update(overrides)
@@ -73,9 +70,6 @@ class SquidConfigTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = pathlib.Path(self.tmp.name)
-        self.patch = mock.patch.object(constants, "SERVE_ROOT", self.root / "serve")
-        self.patch.start()
-        self.addCleanup(self.patch.stop)
 
     def test_empty_allowlist_denies_all(self):
         conf = helpers.render_squid_conf([])

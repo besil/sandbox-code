@@ -4,12 +4,14 @@ import pathlib
 
 # Host-side persistent locations.
 HOME = pathlib.Path.home()
-SANDBOX_HOME = HOME / ".config" / "sandbox-code"
-CONFIG_DIR = SANDBOX_HOME / "opencode-config"
-GLOBAL_ENV_PATH = SANDBOX_HOME / "opencode.env"
-DATA_ROOT = SANDBOX_HOME / "opencode-data" / "projects"
-SERVE_ROOT = SANDBOX_HOME / "serve"
+SANDBOX_HOME = HOME / ".sandbox-code"
+CONFIG_DIR = SANDBOX_HOME / "opencode" / "config"
+GLOBAL_ENV_PATH = SANDBOX_HOME / "config" / "opencode.env"
+DATA_ROOT = SANDBOX_HOME / "opencode" / "data" / "projects"
 GITMIRROR_DIR = SANDBOX_HOME / "gitmirror"
+
+# Recorded project paths under this root are stale; never read or create it.
+LEGACY_SANDBOX_HOME = HOME / ".config" / "sandbox-code"
 SSH_DIR = HOME / ".ssh"
 GH_DIR = HOME / ".config" / "gh"
 

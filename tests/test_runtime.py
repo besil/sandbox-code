@@ -237,34 +237,44 @@ class RuntimeTests(unittest.TestCase):
         helpers.write_allowlist(self.project, ["api.example.com"])
         fake = mock.Mock(return_value=result(0))
         with mock.patch("sandboxcode.runtime._run", fake), \
-                mock.patch.object(constants, "SERVE_ROOT", self.root / "serve"), \
                 contextlib.redirect_stdout(io.StringIO()):
-            legacy = helpers.serve_dir(self.project)
-            legacy.mkdir(parents=True)
             self.assertEqual(runtime.cmd_clean(make_args(self.project)), 0)
         self.assertFalse(helpers.compose_path(self.project).exists())
         self.assertFalse(helpers.env_path(self.project).exists())
         self.assertFalse(helpers.entrypoint_path(self.project).exists())
         self.assertFalse(helpers.allowlist_path(self.project).exists())
         self.assertFalse(helpers.squid_conf_path(self.project).exists())
-        self.assertFalse(legacy.exists())
         self.assertTrue(init_script.exists())
 
     def test_clean_purge_data(self):
         marker = self.data / "session.db"
         marker.write_text("x")
+        state = self.root / "state"
+        global_env = state / "config" / "opencode.env"
+        shared = state / "opencode" / "config" / "opencode.jsonc"
+        for path in (global_env, shared):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("x")
+        mirror = self.root / "mirrors" / helpers.workspace_hash(self.project)
+        mirror.mkdir(parents=True)
+        (mirror / "HEAD").write_text("x")
         fake = mock.Mock(return_value=result(0))
         with mock.patch("sandboxcode.runtime._run", fake), \
-                mock.patch.object(constants, "SERVE_ROOT", self.root / "serve"), \
+                mock.patch.object(constants, "SANDBOX_HOME", state), \
                 mock.patch.object(constants, "GITMIRROR_DIR", self.root / "mirrors"), \
                 contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(runtime.cmd_clean(make_args(self.project, purge_data=True)), 0)
         self.assertFalse(marker.exists())
+        self.assertFalse(mirror.exists())
+        self.assertTrue(global_env.exists())
+        self.assertTrue(shared.exists())
 
     def test_reset_removes_state(self):
         state = self.root / "state"
-        state.mkdir()
-        (state / "file").write_text("x")
+        (state / "config").mkdir(parents=True)
+        (state / "config" / "opencode.env").write_text("x")
+        (state / "opencode" / "config").mkdir(parents=True)
+        (state / "opencode" / "config" / "opencode.jsonc").write_text("x")
         with mock.patch.object(constants, "SANDBOX_HOME", state), \
                 contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(runtime.cmd_reset(make_args(self.project, yes=True)), 0)

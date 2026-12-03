@@ -64,7 +64,7 @@ sandbox-code -> sandbox-code.py -> sandboxcode.cli
 | `status` | Compose state, `/api/info` health, URL, password, egress list size |
 | `features` | Enabled project features: SSH, GitHub, no-git, hardening, egress mode, init script, OpenSpec, egress list |
 | `clean` | Remove stack + generated files; keeps `sandbox-init.sh`; `--purge-data` |
-| `reset` | Remove `~/.config/sandbox-code`; requires `--yes` in non-interactive use |
+| `reset` | Remove `~/.sandbox-code`; requires `--yes` in non-interactive use |
 | `version` | Runs `opencode --version` and `openspec --version` in the image |
 
 No subcommand means `run`. There is deliberately no `pair`, `connect`, `project`,
@@ -86,11 +86,10 @@ or `host` command.
 Host state:
 
 ```
-~/.config/sandbox-code/
-  opencode-config/                 # shared config, seeded once
-  opencode.env                     # global API keys (0600)
-  opencode-data/projects/<hash>/   # per-project sessions/credentials/markers
-  serve/<hash>/                    # legacy egress state, removed by clean
+~/.sandbox-code/
+  config/opencode.env              # global API keys (0600)
+  opencode/config/                 # shared OpenCode config, seeded once
+  opencode/data/projects/<hash>/   # per-project sessions/credentials/markers
   gitmirror/                       # disposable --no-git repos
 ```
 
@@ -161,7 +160,7 @@ proxy and forwarder are required.
 - **Denylist weakness:** denylist mode blocks only listed domains; everything
   else remains reachable. Document it as a policy filter, not isolation.
 - **Global API keys:** provider keys live in
-  `~/.config/sandbox-code/opencode.env` (0600), not in project `.env`.
+  `~/.sandbox-code/config/opencode.env` (0600), not in project `.env`.
   `init` seeds it; `run` refreshes keys present in the host environment and
   preserves keys already in the file. Project `.env` keys are migrated once.
 - **Default password:** new projects use `sandbox-code`. `init`, `run`, and
@@ -178,7 +177,7 @@ proxy and forwarder are required.
   `.sandbox-code/sandbox-init.sh` by default. The template is fully commented.
   `--no-init` suppresses creation/execution; an existing script is preserved;
   `--init-template` is a compatibility alias.
-- **Config seeding:** `~/.config/sandbox-code/opencode-config/` is copied once.
+- **Config seeding:** `~/.sandbox-code/opencode/config/` is copied once.
   Existing users do not receive new permission rules automatically.
 - **Ports:** `init` rejects a port already in use. Two projects need distinct
   ports.

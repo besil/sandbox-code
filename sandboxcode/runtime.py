@@ -17,6 +17,16 @@ def _require_initialized(workspace: pathlib.Path) -> None:
         )
 
 
+def _require_current_state_paths(workspace: pathlib.Path) -> None:
+    stale = helpers.legacy_state_paths(workspace)
+    if stale:
+        raise helpers.SandboxError(
+            f"{', '.join(stale)} point under {constants.LEGACY_SANDBOX_HOME}. "
+            "Run 'sandbox-code init --force' to relocate this project to "
+            f"{constants.SANDBOX_HOME}."
+        )
+
+
 def _run(workspace: pathlib.Path, *args: str, capture: bool = False):
     try:
         return helpers.run_compose(workspace, *args, capture=capture)
@@ -103,6 +113,7 @@ def _show_logs(workspace: pathlib.Path) -> None:
 def cmd_build(args) -> int:
     workspace = helpers.project_root(args.workspace)
     _require_initialized(workspace)
+    _require_current_state_paths(workspace)
     helpers.refresh_global_env()
 
     config = _run(workspace, "config", "-q", capture=True)
@@ -134,6 +145,7 @@ def cmd_build(args) -> int:
 def cmd_run(args) -> int:
     workspace = helpers.project_root(args.workspace)
     _require_initialized(workspace)
+    _require_current_state_paths(workspace)
 
     helpers.refresh_global_env()
     if helpers.compose_includes_global_env(workspace):
@@ -238,6 +250,7 @@ def cmd_logs(args) -> int:
 def cmd_status(args) -> int:
     workspace = helpers.project_root(args.workspace)
     _require_initialized(workspace)
+    _require_current_state_paths(workspace)
     env = _env(workspace)
 
     result = _run(workspace, "ps", capture=True)
@@ -329,12 +342,7 @@ def cmd_clean(args) -> int:
             path.unlink()
             print(f"[INFO] Removed {path}")
 
-    # Keep the user-authored init script.
-    legacy_serve = helpers.serve_dir(workspace)
-    if legacy_serve.exists():
-        shutil.rmtree(legacy_serve, ignore_errors=True)
-        print(f"[INFO] Removed legacy egress state {legacy_serve}")
-
+    # sandbox-init.sh is intentionally left in place as user-authored input.
     if getattr(args, "purge_data", False):
         data = pathlib.Path(env.get("SANDBOX_DATA_DIR", helpers.data_dir(workspace)))
         shutil.rmtree(data, ignore_errors=True)
