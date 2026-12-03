@@ -21,8 +21,7 @@ def make_args(workspace: pathlib.Path, **overrides):
     values = dict(
         workspace=str(workspace),
         no_cache=False,
-        no_wait=False,
-        foreground=False,
+        detach=False,
         timeout=1,
         down=False,
         follow=False,
@@ -78,24 +77,29 @@ class RuntimeTests(unittest.TestCase):
         self.assertIn((self.project, "build"), [c[:2] for c in commands])
         self.assertIn((self.project, "pull", "egress-proxy", "port-forward"), [c[:4] for c in commands])
 
-    def test_run_no_wait_prints_connection(self):
+    def test_run_follows_logs_by_default(self):
         fake = mock.Mock(return_value=result(0))
         stdout = io.StringIO()
         with mock.patch("sandboxcode.runtime._run", fake), \
+                mock.patch("sandboxcode.runtime.helpers.wait_for_health", return_value=(True, {})), \
                 contextlib.redirect_stdout(stdout):
-            self.assertEqual(runtime.cmd_run(make_args(self.project, no_wait=True)), 0)
+            self.assertEqual(runtime.cmd_run(make_args(self.project)), 0)
         output = stdout.getvalue()
         self.assertIn("Server:", output)
         self.assertIn("Password:  secret", output)
         self.assertIn("Client:", output)
-        self.assertIn("--remove-orphans", fake.call_args.args)
+        self.assertIn("streaming (Ctrl-C stops the server)", output)
+        commands = [call.args for call in fake.call_args_list]
+        self.assertIn((self.project, "up", "-d", "--wait", "--remove-orphans"), commands)
+        self.assertEqual(fake.call_args.args, (self.project, "logs", "-f"))
 
     def test_run_refreshes_global_env(self):
         fake = mock.Mock(return_value=result(0))
         with mock.patch("sandboxcode.runtime._run", fake), \
+                mock.patch("sandboxcode.runtime.helpers.wait_for_health", return_value=(True, {})), \
                 mock.patch.dict(os.environ, {"OPENAI_API_KEY": "runtime-key"}), \
                 contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(runtime.cmd_run(make_args(self.project, no_wait=True)), 0)
+            self.assertEqual(runtime.cmd_run(make_args(self.project)), 0)
         self.assertEqual(
             helpers.read_env(self.global_env).get("OPENAI_API_KEY"),
             "runtime-key",
@@ -108,9 +112,10 @@ class RuntimeTests(unittest.TestCase):
         fake = mock.Mock(return_value=result(0))
         stderr = io.StringIO()
         with mock.patch("sandboxcode.runtime._run", fake), \
+                mock.patch("sandboxcode.runtime.helpers.wait_for_health", return_value=(True, {})), \
                 contextlib.redirect_stdout(io.StringIO()), \
                 contextlib.redirect_stderr(stderr):
-            self.assertEqual(runtime.cmd_run(make_args(self.project, no_wait=True)), 0)
+            self.assertEqual(runtime.cmd_run(make_args(self.project)), 0)
         self.assertIn("default password", stderr.getvalue())
 
     def test_run_waits_for_health(self):
@@ -119,7 +124,40 @@ class RuntimeTests(unittest.TestCase):
                 mock.patch("sandboxcode.runtime.helpers.wait_for_health", return_value=(True, {})), \
                 contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(runtime.cmd_run(make_args(self.project)), 0)
-        self.assertIn("--remove-orphans", fake.call_args.args)
+        commands = [call.args for call in fake.call_args_list]
+        self.assertIn((self.project, "up", "-d", "--wait", "--remove-orphans"), commands)
+        self.assertEqual(fake.call_args.args, (self.project, "logs", "-f"))
+
+    def test_run_detached_skips_log_follow(self):
+        fake = mock.Mock(return_value=result(0))
+        stdout = io.StringIO()
+        with mock.patch("sandboxcode.runtime._run", fake), \
+                mock.patch("sandboxcode.runtime.helpers.wait_for_health", return_value=(True, {})), \
+                contextlib.redirect_stdout(stdout):
+            self.assertEqual(runtime.cmd_run(make_args(self.project, detach=True)), 0)
+        commands = [call.args for call in fake.call_args_list]
+        self.assertIn((self.project, "up", "-d", "--wait", "--remove-orphans"), commands)
+        self.assertFalse(any("logs" in command for command in commands))
+        self.assertIn("Logs:      sandbox-code logs -f", stdout.getvalue())
+
+    def test_run_ctrl_c_stops_stack(self):
+        fake = mock.Mock(side_effect=[result(0), KeyboardInterrupt(), result(0)])
+        stdout = io.StringIO()
+        with mock.patch("sandboxcode.runtime._run", fake), \
+                mock.patch("sandboxcode.runtime.helpers.wait_for_health", return_value=(True, {})), \
+                contextlib.redirect_stdout(stdout):
+            self.assertEqual(runtime.cmd_run(make_args(self.project)), 0)
+        output = stdout.getvalue()
+        self.assertIn("Stopping the stack", output)
+        commands = [call.args for call in fake.call_args_list]
+        self.assertEqual(
+            commands,
+            [
+                (self.project, "up", "-d", "--wait", "--remove-orphans"),
+                (self.project, "logs", "-f"),
+                (self.project, "stop"),
+            ],
+        )
 
     def test_run_health_failure_raises(self):
         fake = mock.Mock(return_value=result(0))
@@ -128,6 +166,27 @@ class RuntimeTests(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaises(helpers.SandboxError):
                 runtime.cmd_run(make_args(self.project))
+
+    def test_run_detached_health_failure_raises(self):
+        fake = mock.Mock(return_value=result(0))
+        with mock.patch("sandboxcode.runtime._run", fake), \
+                mock.patch("sandboxcode.runtime.helpers.wait_for_health", return_value=(False, "timeout")), \
+                contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(helpers.SandboxError):
+                runtime.cmd_run(make_args(self.project, detach=True))
+        self.assertFalse(
+            any(call.args == (self.project, "logs", "-f") for call in fake.call_args_list)
+        )
+
+    def test_logs_ctrl_c_does_not_stop_stack(self):
+        fake = mock.Mock(side_effect=KeyboardInterrupt())
+        with mock.patch("sandboxcode.runtime._run", fake), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(runtime.cmd_logs(make_args(self.project, follow=True)), 0)
+        self.assertEqual(
+            [call.args for call in fake.call_args_list],
+            [(self.project, "logs", "-f")],
+        )
 
     def test_stop_and_down(self):
         fake = mock.Mock(return_value=result(0))

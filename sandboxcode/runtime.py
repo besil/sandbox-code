@@ -61,7 +61,9 @@ def _warn_default_password(password: str) -> None:
         )
 
 
-def print_connection(workspace: pathlib.Path, env: dict[str, str]) -> None:
+def print_connection(
+    workspace: pathlib.Path, env: dict[str, str], *, follow: bool = False,
+) -> None:
     bind = _bind(env)
     port = _port(env)
     password = env.get("OPENCODE_PASSWORD", "")
@@ -84,7 +86,10 @@ def print_connection(workspace: pathlib.Path, env: dict[str, str]) -> None:
             f"Egress:    {mode}, {helpers.egress_list_path(workspace, mode)} "
             f"({len(domains)} domains)"
         )
-    print("Logs:      sandbox-code logs -f")
+    if follow:
+        print("Logs:      streaming (Ctrl-C stops the server)")
+    else:
+        print("Logs:      sandbox-code logs -f")
     print("Stop:      sandbox-code stop")
 
 
@@ -157,43 +162,45 @@ def cmd_run(args) -> int:
                 file=sys.stderr,
             )
 
-    if getattr(args, "no_wait", False):
-        result = _run(workspace, "up", "-d", "--remove-orphans")
+    detach = getattr(args, "detach", False)
+
+    try:
+        result = _run(workspace, "up", "-d", "--wait", "--remove-orphans")
         if result.returncode != 0:
             _show_logs(workspace)
-            raise helpers.SandboxError("docker compose up failed.")
-        print_connection(workspace, env)
-        return 0
+            raise helpers.SandboxError(
+                "docker compose up did not become healthy. Check the logs above. "
+                "In proxy egress modes, confirm the required domains are permitted."
+            )
 
-    result = _run(workspace, "up", "-d", "--wait", "--remove-orphans")
-    if result.returncode != 0:
-        _show_logs(workspace)
-        raise helpers.SandboxError(
-            "docker compose up did not become healthy. Check the logs above. "
-            "In proxy egress modes, confirm the required domains are permitted."
+        ok, detail = helpers.wait_for_health(
+            helpers.health_host(_bind(env)),
+            _port(env),
+            env["OPENCODE_PASSWORD"],
+            timeout=getattr(args, "timeout", 300),
         )
+        if not ok:
+            _show_logs(workspace)
+            raise helpers.SandboxError(
+                f"The server did not answer /api/info from the host: {detail}. "
+                "Check 'sandbox-code logs' and the egress policy."
+            )
 
-    ok, detail = helpers.wait_for_health(
-        helpers.health_host(_bind(env)),
-        _port(env),
-        env["OPENCODE_PASSWORD"],
-        timeout=getattr(args, "timeout", 300),
-    )
-    if not ok:
-        _show_logs(workspace)
-        raise helpers.SandboxError(
-            f"The server did not answer /api/info from the host: {detail}. "
-            "Check 'sandbox-code logs' and the egress policy."
-        )
+        print_connection(workspace, env, follow=not detach)
 
-    print_connection(workspace, env)
-
-    if getattr(args, "foreground", False):
-        try:
-            _run(workspace, "logs", "-f")
-        except KeyboardInterrupt:
+        if detach:
             return 0
-    return 0
+
+        return _run(workspace, "logs", "-f").returncode
+    except KeyboardInterrupt:
+        print()
+        print("[INFO] Stopping the stack...")
+        try:
+            _run(workspace, "stop")
+        except KeyboardInterrupt:
+            pass
+        print("[INFO] Stopped the stack. Start it again with 'sandbox-code run'.")
+        return 0
 
 
 def cmd_stop(args) -> int:

@@ -123,10 +123,19 @@ def build_parser() -> argparse.ArgumentParser:
     _add_workspace(build_parser)
     build_parser.add_argument("--no-cache", action="store_true", help="Rebuild without layer cache")
 
-    run_parser = sub.add_parser("run", help="Start the OpenCode server (detached)")
+    run_parser = sub.add_parser(
+        "run",
+        help="Start the OpenCode server and follow its logs",
+        description=(
+            "Start the OpenCode server, wait for health, and follow its logs. "
+            "Use -d to start in the background."
+        ),
+    )
     _add_workspace(run_parser)
-    run_parser.add_argument("--foreground", "-f", action="store_true", help="Follow logs after startup")
-    run_parser.add_argument("--no-wait", action="store_true", help="Return without waiting for health")
+    run_parser.add_argument(
+        "-d", "--detach", action="store_true",
+        help="Start in the background and return after startup",
+    )
     run_parser.add_argument(
         "--timeout", type=int, default=300,
         help="Seconds to wait for /api/info (default: 300)",

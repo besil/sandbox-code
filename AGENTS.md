@@ -37,13 +37,14 @@ openspec/                 # OpenSpec specs and changes
 sandbox-code -> sandbox-code.py -> sandboxcode.cli
   init  -> .sandbox-code/{docker-compose.yml,.env,entrypoint.sh}
   build -> docker compose build / pull / config -q
-  run   -> docker compose up -d --wait + /api/info poll
+  run   -> docker compose up -d --wait + /api/info poll + logs -f
 ```
 
 - `init` resolves the project root and writes a **local** Compose stack. The
   Compose file is trusted input; it controls host mounts and network isolation.
-- `run` starts the stack detached, waits for health, and prints connection
-  details. It is not `docker compose run` (one-off containers do not publish
+- `run` starts the stack detached, waits for health, prints connection
+  details, then follows logs. `-d` returns after startup; Ctrl-C stops the
+  stack. It is not `docker compose run` (one-off containers do not publish
   ports or persist as a server).
 - The server always runs as `opencode serve --hostname 0.0.0.0 --port 4096`
   inside the container.
@@ -57,7 +58,7 @@ sandbox-code -> sandbox-code.py -> sandboxcode.cli
 |---|---|
 | `init` | Generates project files; refuses overwrite without `--force` |
 | `build` | Image build, auxiliary image pulls, Compose validation; no start |
-| `run` | Detached start + health wait + `--remove-orphans`; `--foreground`, `--no-wait`, `--timeout` |
+| `run` | Start, wait for health, follow logs (default); `-d`/`--detach`, `--timeout` |
 | `stop` | `docker compose stop`; `--down` removes containers |
 | `logs` | `-f`, `--tail`, `--service` |
 | `status` | Compose state, `/api/info` health, URL, password, egress list size |

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import contextlib
+import io
 import os
 import pathlib
 import socket
@@ -15,6 +17,31 @@ class CliParserTests(unittest.TestCase):
         with self.assertRaises(SystemExit) as raised:
             cli.build_parser().parse_args(["init", "--isolated"])
         self.assertEqual(raised.exception.code, 2)
+
+
+class RunParserTests(unittest.TestCase):
+    def test_detach_flags(self):
+        parser = cli.build_parser()
+        self.assertFalse(parser.parse_args(["run"]).detach)
+        self.assertTrue(parser.parse_args(["run", "-d"]).detach)
+        self.assertTrue(parser.parse_args(["run", "--detach"]).detach)
+
+    def test_removed_run_flags_are_rejected(self):
+        parser = cli.build_parser()
+        for flag in ("-f", "--foreground", "--no-wait"):
+            with self.subTest(flag=flag), self.assertRaises(SystemExit) as raised:
+                parser.parse_args(["run", flag])
+            self.assertEqual(raised.exception.code, 2)
+
+    def test_run_help_describes_attached_default(self):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), self.assertRaises(SystemExit):
+            cli.build_parser().parse_args(["run", "--help"])
+        text = output.getvalue()
+        self.assertIn("--detach", text)
+        self.assertIn("background", text)
+        self.assertNotIn("--foreground", text)
+        self.assertNotIn("--no-wait", text)
 
 
 class ProjectRootTests(unittest.TestCase):

@@ -17,10 +17,11 @@ cd ~/Developer/myapp
 
 sandbox-code init
 sandbox-code build      # optional; run builds on first use
-sandbox-code run
+sandbox-code run        # follows logs; Ctrl-C stops the server
+sandbox-code run -d     # or start in the background
 ```
 
-`run` starts the stack detached, waits for `/api/info`, and prints:
+`run` starts the stack, waits for `/api/info`, prints the connection details, and then follows the Compose logs. Press Ctrl-C to stop the server. Use `run -d` to start it in the background and return immediately.
 
 ```
 Server:    http://127.0.0.1:4096
@@ -28,7 +29,7 @@ Server:    http://127.0.0.1:4096
 Password:  sandbox-code
 Client:    OPENCODE_PASSWORD=sandbox-code opencode --server http://127.0.0.1:4096
 Web UI:    http://127.0.0.1:4096
-Logs:      sandbox-code logs -f
+Logs:      streaming (Ctrl-C stops the server)
 Stop:      sandbox-code stop
 ```
 
@@ -80,7 +81,7 @@ to regenerate the Compose file with the global `env_file` entry.
 |---|---|
 | `init` | Generate `.sandbox-code/docker-compose.yml`, `.env`, and `entrypoint.sh` |
 | `build` | Build the image, pull proxy-mode images, validate the Compose file |
-| `run` | Start the stack detached, wait for health, and remove orphan containers (default command) |
+| `run` | Start the stack, wait for health, and follow logs (default command); `-d` starts in the background |
 | `stop` | Stop the stack; `--down` removes the containers |
 | `logs` | Stream logs; `-f` follows, `--tail N`, `--service NAME` |
 | `status` | Show container state, health, URLs, password, egress list size |
