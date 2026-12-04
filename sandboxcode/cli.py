@@ -125,20 +125,36 @@ def build_parser() -> argparse.ArgumentParser:
 
     run_parser = sub.add_parser(
         "run",
-        help="Start the OpenCode server and follow its logs",
+        help="Attach the OpenCode TUI, or run the server with 'run server'",
         description=(
-            "Start the OpenCode server, wait for health, and follow its logs. "
-            "Use -d to start in the background."
+            "Start the OpenCode server and wait for health. Without a subcommand, "
+            "attach the OpenCode TUI inside the container; it requires an "
+            "interactive terminal and the stack stops when the TUI exits. Use "
+            "'run server' for server mode and 'run server -d' to start it in the "
+            "background."
         ),
     )
     _add_workspace(run_parser)
     run_parser.add_argument(
+        "--timeout", type=int, default=300,
+        help="Seconds to wait for /api/info (default: 300)",
+    )
+    run_subparsers = run_parser.add_subparsers(dest="run_mode")
+    server_parser = run_subparsers.add_parser(
+        "server",
+        help="Run the server without attaching the TUI",
+        description=(
+            "Start the OpenCode server, wait for health, print the connection "
+            "details, and follow logs. With -d, return after startup."
+        ),
+    )
+    server_parser.add_argument(
         "-d", "--detach", action="store_true",
         help="Start in the background and return after startup",
     )
-    run_parser.add_argument(
-        "--timeout", type=int, default=300,
-        help="Seconds to wait for /api/info (default: 300)",
+    server_parser.add_argument(
+        "--timeout", type=int, default=argparse.SUPPRESS,
+        help="Seconds to wait for /api/info (default: the run timeout)",
     )
 
     stop_parser = sub.add_parser("stop", help="Stop the Compose stack")

@@ -22,6 +22,7 @@ def make_args(workspace: pathlib.Path, **overrides):
         workspace=str(workspace),
         no_cache=False,
         detach=False,
+        run_mode=None,
         timeout=1,
         down=False,
         follow=False,
@@ -77,13 +78,13 @@ class RuntimeTests(unittest.TestCase):
         self.assertIn((self.project, "build"), [c[:2] for c in commands])
         self.assertIn((self.project, "pull", "egress-proxy", "port-forward"), [c[:4] for c in commands])
 
-    def test_run_follows_logs_by_default(self):
+    def test_run_server_follows_logs(self):
         fake = mock.Mock(return_value=result(0))
         stdout = io.StringIO()
         with mock.patch("sandboxcode.runtime._run", fake), \
                 mock.patch("sandboxcode.runtime.helpers.wait_for_health", return_value=(True, {})), \
                 contextlib.redirect_stdout(stdout):
-            self.assertEqual(runtime.cmd_run(make_args(self.project)), 0)
+            self.assertEqual(runtime.cmd_run(make_args(self.project, run_mode="server")), 0)
         output = stdout.getvalue()
         self.assertIn("Server:", output)
         self.assertIn("Password:  secret", output)
@@ -99,7 +100,7 @@ class RuntimeTests(unittest.TestCase):
                 mock.patch("sandboxcode.runtime.helpers.wait_for_health", return_value=(True, {})), \
                 mock.patch.dict(os.environ, {"OPENAI_API_KEY": "runtime-key"}), \
                 contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(runtime.cmd_run(make_args(self.project)), 0)
+            self.assertEqual(runtime.cmd_run(make_args(self.project, run_mode="server")), 0)
         self.assertEqual(
             helpers.read_env(self.global_env).get("OPENAI_API_KEY"),
             "runtime-key",
@@ -115,7 +116,7 @@ class RuntimeTests(unittest.TestCase):
                 mock.patch("sandboxcode.runtime.helpers.wait_for_health", return_value=(True, {})), \
                 contextlib.redirect_stdout(io.StringIO()), \
                 contextlib.redirect_stderr(stderr):
-            self.assertEqual(runtime.cmd_run(make_args(self.project)), 0)
+            self.assertEqual(runtime.cmd_run(make_args(self.project, run_mode="server")), 0)
         self.assertIn("default password", stderr.getvalue())
 
     def test_run_waits_for_health(self):
@@ -123,7 +124,7 @@ class RuntimeTests(unittest.TestCase):
         with mock.patch("sandboxcode.runtime._run", fake), \
                 mock.patch("sandboxcode.runtime.helpers.wait_for_health", return_value=(True, {})), \
                 contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(runtime.cmd_run(make_args(self.project)), 0)
+            self.assertEqual(runtime.cmd_run(make_args(self.project, run_mode="server")), 0)
         commands = [call.args for call in fake.call_args_list]
         self.assertIn((self.project, "up", "-d", "--wait", "--remove-orphans"), commands)
         self.assertEqual(fake.call_args.args, (self.project, "logs", "-f"))
@@ -134,11 +135,160 @@ class RuntimeTests(unittest.TestCase):
         with mock.patch("sandboxcode.runtime._run", fake), \
                 mock.patch("sandboxcode.runtime.helpers.wait_for_health", return_value=(True, {})), \
                 contextlib.redirect_stdout(stdout):
-            self.assertEqual(runtime.cmd_run(make_args(self.project, detach=True)), 0)
+            self.assertEqual(
+                runtime.cmd_run(make_args(self.project, run_mode="server", detach=True)),
+                0,
+            )
         commands = [call.args for call in fake.call_args_list]
         self.assertIn((self.project, "up", "-d", "--wait", "--remove-orphans"), commands)
         self.assertFalse(any("logs" in command for command in commands))
         self.assertIn("Logs:      sandbox-code logs -f", stdout.getvalue())
+
+    def test_run_attaches_tui_by_default(self):
+        fake = mock.Mock(return_value=result(0))
+        stdout = io.StringIO()
+        with mock.patch("sandboxcode.runtime._run", fake), \
+                mock.patch("sandboxcode.runtime._stdin_is_tty", return_value=True), \
+                mock.patch("sandboxcode.runtime._stdout_is_tty", return_value=True), \
+                mock.patch("sandboxcode.runtime.helpers.wait_for_health", return_value=(True, {})), \
+                mock.patch.dict(os.environ, {"TERM": "xterm-256color"}, clear=True), \
+                contextlib.redirect_stdout(stdout):
+            self.assertEqual(runtime.cmd_run(make_args(self.project)), 0)
+        output = stdout.getvalue()
+        self.assertIn("Starting the OpenCode TUI", output)
+        self.assertIn("Stopped the sandbox", output)
+        for detail in ("Server:", "Password:", "Client:", "Web UI:"):
+            self.assertNotIn(detail, output)
+        commands = [call.args for call in fake.call_args_list]
+        self.assertEqual(
+            commands,
+            [
+                (self.project, "up", "-d", "--wait", "--remove-orphans"),
+                (
+                    self.project, "exec", "-it", "-w", "/workspace",
+                    "-e", "TERM=xterm-256color",
+                    "opencode", "opencode", "--server",
+                    "http://127.0.0.1:4096",
+                ),
+                (self.project, "stop"),
+            ],
+        )
+
+    def test_run_passes_colorterm(self):
+        fake = mock.Mock(return_value=result(0))
+        with mock.patch("sandboxcode.runtime._run", fake), \
+                mock.patch("sandboxcode.runtime._stdin_is_tty", return_value=True), \
+                mock.patch("sandboxcode.runtime._stdout_is_tty", return_value=True), \
+                mock.patch("sandboxcode.runtime.helpers.wait_for_health", return_value=(True, {})), \
+                mock.patch.dict(
+                    os.environ,
+                    {"TERM": "screen-256color", "COLORTERM": "truecolor"},
+                    clear=True,
+                ), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(runtime.cmd_run(make_args(self.project)), 0)
+        command = fake.call_args_list[1].args
+        self.assertIn("TERM=screen-256color", command)
+        self.assertIn("COLORTERM=truecolor", command)
+
+    def test_run_requires_tty_on_stdin_and_stdout(self):
+        for stream, patch_name in (
+            ("stdin", "sandboxcode.runtime._stdin_is_tty"),
+            ("stdout", "sandboxcode.runtime._stdout_is_tty"),
+        ):
+            with self.subTest(stream=stream):
+                fake = mock.Mock(return_value=result(0))
+                with mock.patch("sandboxcode.runtime._run", fake), \
+                        mock.patch("sandboxcode.runtime._stdin_is_tty", return_value=True), \
+                        mock.patch("sandboxcode.runtime._stdout_is_tty", return_value=True), \
+                        mock.patch(patch_name, return_value=False), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    with self.assertRaises(helpers.SandboxError) as raised:
+                        runtime.cmd_run(make_args(self.project))
+                self.assertIn("run server", str(raised.exception))
+                fake.assert_not_called()
+
+    def test_run_tui_rejects_detach(self):
+        fake = mock.Mock(return_value=result(0))
+        with mock.patch("sandboxcode.runtime._run", fake), \
+                contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(helpers.SandboxError):
+                runtime.cmd_run(make_args(self.project, detach=True))
+        fake.assert_not_called()
+
+    def test_run_server_does_not_require_tty(self):
+        fake = mock.Mock(return_value=result(0))
+        with mock.patch("sandboxcode.runtime._run", fake), \
+                mock.patch("sandboxcode.runtime._stdin_is_tty", return_value=False), \
+                mock.patch("sandboxcode.runtime._stdout_is_tty", return_value=False), \
+                mock.patch("sandboxcode.runtime.helpers.wait_for_health", return_value=(True, {})), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(runtime.cmd_run(make_args(self.project, run_mode="server")), 0)
+        self.assertEqual(fake.call_args.args, (self.project, "logs", "-f"))
+
+    def test_run_propagates_tui_failure(self):
+        fake = mock.Mock(side_effect=[result(0), result(7), result(0)])
+        with mock.patch("sandboxcode.runtime._run", fake), \
+                mock.patch("sandboxcode.runtime._stdin_is_tty", return_value=True), \
+                mock.patch("sandboxcode.runtime._stdout_is_tty", return_value=True), \
+                mock.patch("sandboxcode.runtime.helpers.wait_for_health", return_value=(True, {})), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(runtime.cmd_run(make_args(self.project)), 7)
+        commands = [call.args for call in fake.call_args_list]
+        self.assertEqual(commands[0][:2], (self.project, "up"))
+        self.assertEqual(commands[1][:2], (self.project, "exec"))
+        self.assertEqual(commands[2], (self.project, "stop"))
+
+    def test_run_tui_ctrl_c_stops_stack(self):
+        fake = mock.Mock(side_effect=[result(0), KeyboardInterrupt(), result(0)])
+        with mock.patch("sandboxcode.runtime._run", fake), \
+                mock.patch("sandboxcode.runtime._stdin_is_tty", return_value=True), \
+                mock.patch("sandboxcode.runtime._stdout_is_tty", return_value=True), \
+                mock.patch("sandboxcode.runtime.helpers.wait_for_health", return_value=(True, {})), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(runtime.cmd_run(make_args(self.project)), 0)
+        commands = [call.args for call in fake.call_args_list]
+        self.assertEqual(commands[0][:2], (self.project, "up"))
+        self.assertEqual(commands[1][:2], (self.project, "exec"))
+        self.assertEqual(commands[2], (self.project, "stop"))
+
+    def test_run_tui_interrupt_exit_code_is_zero(self):
+        fake = mock.Mock(side_effect=[result(0), result(130), result(0)])
+        with mock.patch("sandboxcode.runtime._run", fake), \
+                mock.patch("sandboxcode.runtime._stdin_is_tty", return_value=True), \
+                mock.patch("sandboxcode.runtime._stdout_is_tty", return_value=True), \
+                mock.patch("sandboxcode.runtime.helpers.wait_for_health", return_value=(True, {})), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(runtime.cmd_run(make_args(self.project)), 0)
+        self.assertEqual(fake.call_args_list[2].args, (self.project, "stop"))
+
+    def test_run_tui_default_password_warning(self):
+        values = helpers.read_env(helpers.env_path(self.project))
+        values["OPENCODE_PASSWORD"] = constants.DEFAULT_PASSWORD
+        helpers.write_env(helpers.env_path(self.project), values)
+        fake = mock.Mock(return_value=result(0))
+        stderr = io.StringIO()
+        with mock.patch("sandboxcode.runtime._run", fake), \
+                mock.patch("sandboxcode.runtime._stdin_is_tty", return_value=True), \
+                mock.patch("sandboxcode.runtime._stdout_is_tty", return_value=True), \
+                mock.patch("sandboxcode.runtime.helpers.wait_for_health", return_value=(True, {})), \
+                contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(stderr):
+            self.assertEqual(runtime.cmd_run(make_args(self.project)), 0)
+        self.assertIn("default password", stderr.getvalue())
+
+    def test_run_tui_health_failure_does_not_attach(self):
+        fake = mock.Mock(return_value=result(0))
+        with mock.patch("sandboxcode.runtime._run", fake), \
+                mock.patch("sandboxcode.runtime._stdin_is_tty", return_value=True), \
+                mock.patch("sandboxcode.runtime._stdout_is_tty", return_value=True), \
+                mock.patch("sandboxcode.runtime.helpers.wait_for_health", return_value=(False, "timeout")), \
+                contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(helpers.SandboxError):
+                runtime.cmd_run(make_args(self.project))
+        commands = [call.args for call in fake.call_args_list]
+        self.assertTrue(any(command[1] == "up" for command in commands))
+        self.assertFalse(any(command[1] == "exec" for command in commands))
 
     def test_run_ctrl_c_stops_stack(self):
         fake = mock.Mock(side_effect=[result(0), KeyboardInterrupt(), result(0)])
@@ -146,7 +296,7 @@ class RuntimeTests(unittest.TestCase):
         with mock.patch("sandboxcode.runtime._run", fake), \
                 mock.patch("sandboxcode.runtime.helpers.wait_for_health", return_value=(True, {})), \
                 contextlib.redirect_stdout(stdout):
-            self.assertEqual(runtime.cmd_run(make_args(self.project)), 0)
+            self.assertEqual(runtime.cmd_run(make_args(self.project, run_mode="server")), 0)
         output = stdout.getvalue()
         self.assertIn("Stopping the stack", output)
         commands = [call.args for call in fake.call_args_list]
@@ -165,7 +315,7 @@ class RuntimeTests(unittest.TestCase):
                 mock.patch("sandboxcode.runtime.helpers.wait_for_health", return_value=(False, "timeout")), \
                 contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaises(helpers.SandboxError):
-                runtime.cmd_run(make_args(self.project))
+                runtime.cmd_run(make_args(self.project, run_mode="server"))
 
     def test_run_detached_health_failure_raises(self):
         fake = mock.Mock(return_value=result(0))
@@ -173,7 +323,7 @@ class RuntimeTests(unittest.TestCase):
                 mock.patch("sandboxcode.runtime.helpers.wait_for_health", return_value=(False, "timeout")), \
                 contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaises(helpers.SandboxError):
-                runtime.cmd_run(make_args(self.project, detach=True))
+                runtime.cmd_run(make_args(self.project, run_mode="server", detach=True))
         self.assertFalse(
             any(call.args == (self.project, "logs", "-f") for call in fake.call_args_list)
         )

@@ -20,11 +20,33 @@ class CliParserTests(unittest.TestCase):
 
 
 class RunParserTests(unittest.TestCase):
-    def test_detach_flags(self):
+    def test_default_mode_is_tui(self):
+        args = cli.build_parser().parse_args(["run"])
+        self.assertIsNone(args.run_mode)
+        self.assertEqual(args.timeout, 300)
+
+    def test_server_mode(self):
+        args = cli.build_parser().parse_args(["run", "server"])
+        self.assertEqual(args.run_mode, "server")
+        self.assertFalse(args.detach)
+
+    def test_server_detach_flags(self):
         parser = cli.build_parser()
-        self.assertFalse(parser.parse_args(["run"]).detach)
-        self.assertTrue(parser.parse_args(["run", "-d"]).detach)
-        self.assertTrue(parser.parse_args(["run", "--detach"]).detach)
+        for flag in ("-d", "--detach"):
+            with self.subTest(flag=flag):
+                self.assertTrue(parser.parse_args(["run", "server", flag]).detach)
+
+    def test_detach_without_server_is_rejected(self):
+        parser = cli.build_parser()
+        for flag in ("-d", "--detach"):
+            with self.subTest(flag=flag), self.assertRaises(SystemExit) as raised:
+                parser.parse_args(["run", flag])
+            self.assertEqual(raised.exception.code, 2)
+
+    def test_removed_cli_flag_is_rejected(self):
+        with self.assertRaises(SystemExit) as raised:
+            cli.build_parser().parse_args(["run", "--cli"])
+        self.assertEqual(raised.exception.code, 2)
 
     def test_removed_run_flags_are_rejected(self):
         parser = cli.build_parser()
@@ -33,15 +55,36 @@ class RunParserTests(unittest.TestCase):
                 parser.parse_args(["run", flag])
             self.assertEqual(raised.exception.code, 2)
 
-    def test_run_help_describes_attached_default(self):
+    def test_timeout_in_both_positions(self):
+        parser = cli.build_parser()
+        self.assertEqual(parser.parse_args(["run", "--timeout", "60"]).timeout, 60)
+        self.assertEqual(
+            parser.parse_args(["run", "server", "--timeout", "60"]).timeout,
+            60,
+        )
+        self.assertEqual(
+            parser.parse_args(["run", "--timeout", "60", "server"]).timeout,
+            60,
+        )
+
+    def test_run_help_describes_tui_default(self):
         output = io.StringIO()
         with contextlib.redirect_stdout(output), self.assertRaises(SystemExit):
             cli.build_parser().parse_args(["run", "--help"])
         text = output.getvalue()
-        self.assertIn("--detach", text)
-        self.assertIn("background", text)
+        self.assertIn("server", text)
+        self.assertIn("TUI", text)
+        self.assertNotIn("--cli", text)
         self.assertNotIn("--foreground", text)
         self.assertNotIn("--no-wait", text)
+
+    def test_server_help_describes_detach(self):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), self.assertRaises(SystemExit):
+            cli.build_parser().parse_args(["run", "server", "--help"])
+        text = output.getvalue()
+        self.assertIn("--detach", text)
+        self.assertIn("background", text)
 
 
 class ProjectRootTests(unittest.TestCase):

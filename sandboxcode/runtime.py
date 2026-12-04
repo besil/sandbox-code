@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import pathlib
 import shlex
 import shutil
@@ -103,6 +104,60 @@ def print_connection(
     print("Stop:      sandbox-code stop")
 
 
+def _stdin_is_tty() -> bool:
+    return sys.stdin.isatty()
+
+
+def _stdout_is_tty() -> bool:
+    return sys.stdout.isatty()
+
+
+def _run_cli_tui(workspace: pathlib.Path, env: dict[str, str]) -> int:
+    """Attach the in-container OpenCode TUI to the running server."""
+    _warn_default_password(env.get("OPENCODE_PASSWORD", ""))
+    print(
+        "[INFO] Starting the OpenCode TUI inside the sandbox "
+        "(no host OpenCode install required)..."
+    )
+
+    term = os.environ.get("TERM") or "xterm-256color"
+    command = ["exec", "-it", "-w", "/workspace", "-e", f"TERM={term}"]
+    colorterm = os.environ.get("COLORTERM")
+    if colorterm:
+        command.extend(["-e", f"COLORTERM={colorterm}"])
+    command.extend([
+        "opencode", "opencode", "--server", "http://127.0.0.1:4096",
+    ])
+
+    code = 0
+    try:
+        result = _run(workspace, *command)
+        code = result.returncode
+        if code in (130, -2):
+            code = 0
+    except KeyboardInterrupt:
+        print()
+        code = 0
+    finally:
+        stop_ok = False
+        try:
+            stop_ok = _run(workspace, "stop").returncode == 0
+        except (KeyboardInterrupt, helpers.SandboxError):
+            pass
+        if stop_ok:
+            print(
+                "[INFO] Stopped the sandbox. "
+                "Start it again with 'sandbox-code run'."
+            )
+        else:
+            print(
+                "[WARNING] The sandbox may still be running; "
+                "check 'sandbox-code status'.",
+                file=sys.stderr,
+            )
+    return code
+
+
 def _show_logs(workspace: pathlib.Path) -> None:
     try:
         _run(workspace, "logs", "--tail=80")
@@ -175,6 +230,17 @@ def cmd_run(args) -> int:
             )
 
     detach = getattr(args, "detach", False)
+    server_mode = getattr(args, "run_mode", None) == "server"
+    if detach and not server_mode:
+        raise helpers.SandboxError(
+            "'-d/--detach' is only valid with 'run server'."
+        )
+    if not server_mode and (not _stdin_is_tty() or not _stdout_is_tty()):
+        raise helpers.SandboxError(
+            "run attaches the OpenCode TUI and requires an interactive terminal "
+            "on stdin and stdout. Use 'run server' for server mode or "
+            "'run server -d' to start it in the background."
+        )
 
     try:
         result = _run(workspace, "up", "-d", "--wait", "--remove-orphans")
@@ -198,6 +264,9 @@ def cmd_run(args) -> int:
                 "Check 'sandbox-code logs' and the egress policy."
             )
 
+        if not server_mode:
+            return _run_cli_tui(workspace, env)
+
         print_connection(workspace, env, follow=not detach)
 
         if detach:
@@ -211,7 +280,7 @@ def cmd_run(args) -> int:
             _run(workspace, "stop")
         except KeyboardInterrupt:
             pass
-        print("[INFO] Stopped the stack. Start it again with 'sandbox-code run'.")
+        print("[INFO] Stopped the stack. Start it again with 'sandbox-code run server'.")
         return 0
 
 

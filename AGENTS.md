@@ -2,10 +2,10 @@
 
 ## Repo overview
 
-Dockerised OpenCode **server** sandbox. Each project gets a generated Docker
-Compose stack that runs `opencode serve` with the project at `/workspace`.
-Clients connect remotely with the printed URL and password; this repo does not
-manage clients, pairing, or a TUI.
+Dockerised OpenCode sandbox. Each project gets a generated Docker Compose stack
+that runs `opencode serve` with the project at `/workspace`. Clients connect
+remotely with the printed URL and password, or use `run` to attach the
+in-container TUI. This repo does not manage external clients or pairing.
 
 There is no build/lint pipeline. Tests use Python's stdlib `unittest`.
 
@@ -37,12 +37,18 @@ openspec/                 # OpenSpec specs and changes
 sandbox-code -> sandbox-code.py -> sandboxcode.cli
   init  -> .sandbox-code/{docker-compose.yml,.env,entrypoint.sh}
   build -> docker compose build / pull / config -q
-  run   -> docker compose up -d --wait + /api/info poll + logs -f
+  run        -> up -d --wait + /api/info poll + exec -it opencode TUI
+  run server -> up -d --wait + /api/info poll + details + logs -f
 ```
 
 - `init` resolves the project root and writes a **local** Compose stack. The
   Compose file is trusted input; it controls host mounts and network isolation.
-- `run` starts the stack detached, waits for health, prints connection
+- `run` starts the stack detached, waits for health, then attaches the
+  in-container TUI with `docker compose exec -it ... opencode --server
+  http://127.0.0.1:4096`. The TUI is a client of the same server, so the host
+  needs only Docker. It requires an interactive TTY and stops the stack when
+  the TUI exits.
+- `run server` starts the same stack, waits for health, prints connection
   details, then follows logs. `-d` returns after startup; Ctrl-C stops the
   stack. It is not `docker compose run` (one-off containers do not publish
   ports or persist as a server).
@@ -58,7 +64,8 @@ sandbox-code -> sandbox-code.py -> sandboxcode.cli
 |---|---|
 | `init` | Generates project files; refuses overwrite without `--force` |
 | `build` | Image build, auxiliary image pulls, Compose validation; no start |
-| `run` | Start, wait for health, follow logs (default); `-d`/`--detach`, `--timeout` |
+| `run` | Attach the in-container TUI (default); requires a TTY; stops the stack on exit; `--timeout` |
+| `run server` | Start, wait for health, print details, follow logs; `-d`/`--detach` returns after startup; `--timeout` |
 | `stop` | `docker compose stop`; `--down` removes containers |
 | `logs` | `-f`, `--tail`, `--service` |
 | `status` | Compose state, `/api/info` health, URL, password, egress list size |
@@ -67,8 +74,8 @@ sandbox-code -> sandbox-code.py -> sandboxcode.cli
 | `reset` | Remove `~/.sandbox-code`; requires `--yes` in non-interactive use |
 | `version` | Runs `opencode --version` and `openspec --version` in the image |
 
-No subcommand means `run`. There is deliberately no `pair`, `connect`, `project`,
-or `host` command.
+No subcommand means `run`, which attaches the TUI. There is deliberately no
+`pair`, `connect`, `project`, or `host` command.
 
 ## Generated project files
 
@@ -155,6 +162,13 @@ proxy and forwarder are required.
   and the TUI falls back to `/workspace`. Passing a host-only directory can
   fail (OpenCode #47665); `opencode run --server` from a host-only cwd fails
   with 500 (#52394).
+- **In-container TUI:** `run` uses `docker compose exec -it` to run
+  `opencode --server http://127.0.0.1:4096` in the running `opencode` container.
+  It requires an interactive TTY on stdin and stdout, uses the configured
+  model/agents, and stops the stack when the TUI exits. The host needs only
+  Docker. `run server` and `run server -d` do not require a TTY. With
+  `--hardened`, the read-only config mount may block TUI settings writes;
+  sessions still work.
 - **Empty allowlist:** allowlist projects cannot reach a model until
   `init --allow` adds the provider domain. Warnings appear in `init` and `run`.
 - **Denylist weakness:** denylist mode blocks only listed domains; everything
@@ -193,6 +207,9 @@ proxy and forwarder are required.
 
 - The server is plain HTTP. The password protects the API but traffic can be
   intercepted; prefer loopback + SSH tunnel or a Tailscale address.
+- `run` still starts and publishes the server as configured; the
+  default-password and LAN warnings apply. Use `--bind 127.0.0.1` for TUI-only
+  projects.
 - `--ssh`/`--github` expose host credentials; do not use them for unsupervised
   runs on untrusted input.
 - API keys in the container are readable by the agent. Use scoped keys.

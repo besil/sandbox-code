@@ -22,11 +22,11 @@ The sandbox SHALL run `opencode serve` bound to `0.0.0.0` on port 4096 inside th
 - **THEN** the password remains the value stored in the project environment file
 
 ### Requirement: Health reporting
-The server SHALL expose `/api/info` as the health endpoint. The Compose service MUST define a health check that uses the configured password, and `run` MUST wait for it before reporting success.
+The server SHALL expose `/api/info` as the health endpoint. The Compose service MUST define a health check that uses the configured password, and `run` and `run server` MUST wait for it before starting the TUI or printing connection details.
 
 #### Scenario: Healthy server
 - **WHEN** the server is ready
-- **THEN** the health check succeeds and `run` reports the connection details
+- **THEN** the health check succeeds and the selected `run` mode starts
 
 #### Scenario: Unhealthy server
 - **WHEN** the server fails to start
@@ -87,11 +87,15 @@ The sandbox image SHALL include the OpenCode CLI and the OpenSpec CLI at version
 - **THEN** the image contains those versions
 
 ### Requirement: Client connection information
-`run` and `status` SHALL print the server URL, password, a client invocation example, and the web UI URL. The sandbox SHALL NOT provide pairing, QR, or client-connection commands.
+`status` and `run server` SHALL print the server URL, password, a client invocation example, and the web UI URL. `run` in TUI mode SHALL NOT print them. The sandbox SHALL NOT provide pairing, QR, or client-connection commands.
 
 #### Scenario: Connection details
-- **WHEN** the server is healthy
+- **WHEN** the server is healthy and `status` or `run server` reports success
 - **THEN** the CLI prints the URL, password, and `opencode --server` example
+
+#### Scenario: CLI mode omits connection details
+- **WHEN** `run` attaches the TUI
+- **THEN** the CLI does not print the server URL, password, or client example
 
 #### Scenario: No pairing command
 - **WHEN** the user looks for a pairing command
@@ -103,3 +107,22 @@ The server process SHALL write logs that are available through `sandbox-code log
 #### Scenario: Follow logs
 - **WHEN** the user runs `sandbox-code logs -f`
 - **THEN** server output is streamed until interrupted
+
+### Requirement: In-container TUI client
+The sandbox SHALL support an OpenCode TUI client running inside the `opencode` container and connecting to the project server at `http://127.0.0.1:4096` with the configured password. The client MUST use `/workspace` and the existing config and per-project data mounts. It MUST be a client of the existing server, not a second server or background service. The host MUST NOT need OpenCode installed.
+
+#### Scenario: TUI renders in the terminal
+- **WHEN** the user attaches the in-container TUI
+- **THEN** the TUI renders in the terminal and connects to the project server
+
+#### Scenario: No second server
+- **WHEN** the in-container TUI connects
+- **THEN** the project server remains the only OpenCode server for the project
+
+#### Scenario: Shared state
+- **WHEN** the TUI creates or resumes a session
+- **THEN** it uses `/workspace` and the project data directory, and the session is visible to the server's other clients
+
+#### Scenario: Multiple clients
+- **WHEN** two TUI clients attach to the same project server
+- **THEN** both connect without creating a second server or a second data store

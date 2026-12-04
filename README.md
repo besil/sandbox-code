@@ -1,14 +1,14 @@
 # sandbox-code
 
-Dockerised OpenCode **server** for a single project. Each project gets its own Docker Compose stack, the project is mounted at `/workspace`, and OpenCode listens on port 4096. Clients connect remotely with the printed URL and password.
+Dockerised OpenCode sandbox for a single project. Each project gets its own Docker Compose stack, the project is mounted at `/workspace`, and OpenCode listens on port 4096. `run` attaches the OpenCode TUI inside the sandbox by default; `run server` exposes the printed URL and password for external clients. No host OpenCode install is required for the TUI.
 
-This repository intentionally does **not** manage clients: there is no TUI launcher, pairing command, QR code, or mobile-specific workflow. The sandbox and the OpenCode server are the product.
+This repository intentionally does **not** manage external clients: there is no pairing command, QR code, or mobile-specific workflow. The sandbox and the OpenCode runtime are the product; `run` attaches a TUI client inside the sandbox rather than managing a host client.
 
 ## Requirements
 
 - Docker with the Compose plugin.
 - Docker 29+ for the proxy modes' hardened gateway mode. Older daemons work with a warning and a weaker network boundary.
-- An OpenCode client (terminal, web browser, or the mobile app) on the machine you connect from.
+- A client: the in-container TUI (`run`), a web browser, or an OpenCode client on the machine you connect from.
 
 ## Quick start
 
@@ -16,12 +16,19 @@ This repository intentionally does **not** manage clients: there is no TUI launc
 cd ~/Developer/myapp
 
 sandbox-code init
-sandbox-code build      # optional; run builds on first use
-sandbox-code run        # follows logs; Ctrl-C stops the server
-sandbox-code run -d     # or start in the background
+sandbox-code build            # optional; run builds on first use
+sandbox-code run              # attaches the in-container TUI; stops on exit
+sandbox-code run server       # or run the server: prints details, follows logs
+sandbox-code run server -d    # or start the server in the background
 ```
 
-`run` starts the stack, waits for `/api/info`, prints the connection details, and then follows the Compose logs. Press Ctrl-C to stop the server. Use `run -d` to start it in the background and return immediately.
+`run` starts the stack, waits for `/api/info`, and attaches the OpenCode TUI inside the `opencode` container. The TUI connects to the sandbox server over loopback, so the host needs only Docker. It requires an interactive terminal on stdin and stdout, and it stops the stack when the TUI exits. Use `--bind 127.0.0.1` for TUI-only projects so the server is not published on the LAN.
+
+`run server` starts the same stack, waits for health, prints the connection details, and follows the Compose logs. Press Ctrl-C to stop the server. `run server -d` starts it in the background and returns immediately. Use `run server` from scripts, CI, or a non-interactive terminal.
+
+The default password is `sandbox-code`; pass `--password <secret>` to `init` to change it.
+
+`run server` output:
 
 ```
 Server:    http://127.0.0.1:4096
@@ -32,8 +39,6 @@ Web UI:    http://127.0.0.1:4096
 Logs:      streaming (Ctrl-C stops the server)
 Stop:      sandbox-code stop
 ```
-
-The default password is `sandbox-code`; pass `--password <secret>` to `init` to change it.
 
 Connect from the host:
 
@@ -81,7 +86,8 @@ to regenerate the Compose file with the global `env_file` entry.
 |---|---|
 | `init` | Generate `.sandbox-code/docker-compose.yml`, `.env`, and `entrypoint.sh` |
 | `build` | Build the image, pull proxy-mode images, validate the Compose file |
-| `run` | Start the stack, wait for health, and follow logs (default command); `-d` starts in the background |
+| `run` | Start the stack, wait for health, and attach the in-container TUI (default command); requires an interactive terminal |
+| `run server` | Start the stack, wait for health, print connection details, and follow logs; `-d`/`--detach` returns after startup |
 | `stop` | Stop the stack; `--down` removes the containers |
 | `logs` | Stream logs; `-f` follows, `--tail N`, `--service NAME` |
 | `status` | Show container state, health, URLs, password, egress list size |
@@ -90,7 +96,7 @@ to regenerate the Compose file with the global `env_file` entry.
 | `reset` | Delete `~/.sandbox-code` (config, OpenCode config/data, mirrors, global env) |
 | `version` | Print the image's OpenCode and OpenSpec versions |
 
-`sandbox-code` with no subcommand behaves as `run`. `sandbox-code pair` is not a command.
+`sandbox-code` with no subcommand behaves as `run`, so it attaches the TUI. `sandbox-code pair` is not a command.
 
 ## Inspecting features
 
@@ -205,8 +211,16 @@ opencode serve --hostname 0.0.0.0 --port 4096
 - The shared config is mounted at `/home/ubuntu/.config/opencode`.
 - Each project has its own data directory at `/home/ubuntu/.local/share/opencode`, so sessions and credentials are isolated between projects.
 - The server password comes from `OPENCODE_PASSWORD`; clients use HTTP Basic auth (user `opencode`).
-- A Compose health check polls `/api/info`. `run` also polls it from the host so the printed URL is ready.
+- A Compose health check polls `/api/info`. `run` and `run server` also poll it from the host so the printed URL is ready.
 - `stop` preserves the container and its init-installed packages. `clean` removes the stack but keeps `sandbox-init.sh`; `clean --purge-data` also deletes the project's sessions.
+
+`run` keeps that server and attaches a second process inside the same container:
+
+```bash
+docker compose exec -it -w /workspace opencode opencode --server http://127.0.0.1:4096
+```
+
+The TUI uses the same `/workspace`, config, per-project data, and password. It is a client of the existing server, not a second server, so the host needs only Docker. The stack stops when the TUI exits.
 
 The entrypoint runs `.sandbox-code/sandbox-init.sh` as root when it exists and its content hash changed. Every project gets this file from the template by default; it is fully commented, so it is a no-op until edited. `--no-init` skips creating/running it. Init failures prevent the server from starting.
 
@@ -243,6 +257,8 @@ ports:
 ```
 
 This is simple and works for LAN clients, but the container can reach your LAN and the server is plain HTTP. Use `--bind 127.0.0.1` with an SSH tunnel, or bind a Tailscale address, when the network is not trusted.
+
+`run` (the TUI) does not need the published port because the TUI connects over loopback, but the stack still publishes it as configured. For TUI-only projects, initialize with `--bind 127.0.0.1` so the server is not exposed on the LAN.
 
 ## Proxy egress modes
 
@@ -295,9 +311,19 @@ DNS is not filtered by the default profile. The internal network blocks traffic,
 
 ## Clients
 
-The sandbox does not pair, connect, or manage clients. Use the printed URL and password.
+The sandbox does not pair or manage external clients. Use `run` for the built-in TUI, or `run server` for the printed URL and password.
 
-Host terminal:
+### No host OpenCode installed
+
+```bash
+sandbox-code run
+```
+
+This starts the stack and attaches the OpenCode TUI inside the sandbox. The host only needs Docker. The TUI connects to the sandbox server over loopback with the configured password; it is a client, not a second server.
+
+`run` requires an interactive terminal on stdin and stdout. The stack stops when the TUI exits. For TUI-only projects, initialize with `--bind 127.0.0.1` so the server is not exposed on the LAN.
+
+### Host terminal
 
 ```bash
 OPENCODE_PASSWORD=<password> opencode --server http://127.0.0.1:4096
@@ -319,6 +345,7 @@ The image installs both `@opencode/cli` and `@fission-ai/openspec`. `init --open
 
 - The server is **plain HTTP**. The password protects API access, but traffic on an untrusted network can be intercepted. Prefer `--bind 127.0.0.1` with an SSH tunnel, or a Tailscale address.
 - The default password is **`sandbox-code`**. It is a known value, so anyone who can reach the port can control the sandbox. Change it with `--password <secret>` (and re-run `init --force`), especially when binding to `0.0.0.0`.
+- `run` still starts the server and publishes it as configured, so the default-password and LAN warnings apply. Use `--bind 127.0.0.1` for TUI-only projects.
 - `--ssh` and `--github` deliberately punch holes in the sandbox. Do not combine them with unsupervised runs on untrusted input.
 - The proxy egress modes reduce filesystem and network exposure but are not a kernel-hard boundary. For stronger isolation, run Docker inside a Linux VM or use a gVisor/Kata runtime.
 - `.sandbox-code/` is **trusted project input** and is mounted read-only inside the container. The agent can read the Compose file, egress lists, Squid config, init script, and `.env`, but cannot modify them. Host-side edits remain trusted input; review them before restarting an unsupervised agent. The mount protects writes, not confidentiality.
@@ -363,9 +390,11 @@ Existing host state under `~/.config/sandbox-code` is not migrated; move it as d
 
 - **The agent cannot reach a model in allowlist mode** — the allowlist is empty or missing the provider domain. Add it with `sandbox-code init --allow <domain>`, then `sandbox-code run`.
 - **Package installs fail during init** — add the package registry domains (`archive.ubuntu.com`, `security.ubuntu.com`, `registry.npmjs.org`, etc.) to the allowlist.
-- **`run` times out** — inspect `sandbox-code logs`, then `sandbox-code logs --service egress-proxy`. A failed init script also stops the server.
+- **`run` or `run server` times out** — inspect `sandbox-code logs`, then `sandbox-code logs --service egress-proxy`. A failed init script also stops the server.
 - **API keys are missing in a project** — they should be in `~/.sandbox-code/config/opencode.env`; run `sandbox-code run` to refresh, or add them to that file directly.
 - **Port already in use** — re-run `init --force --port <free-port>` or stop the other process.
 - **Docker 29+ warning** — the proxy stack falls back to `internal: true`; host services on the bridge gateway may be reachable. Upgrade Docker for `gateway_mode_ipv4: isolated`.
 - **Host TUI opens the wrong project** — connect without a directory argument. The client falls back to `/workspace` when the host path is unavailable in the container.
 - **Client/server version mismatch** — `sandbox-code version` prints the image versions; upgrade the host client to match.
+- **`run` fails without a terminal** — the default mode attaches the TUI and requires an interactive TTY on stdin and stdout. Use `run server` or `run server -d` from scripts and CI.
+- **TUI settings fail in `--hardened` mode** — the config mount is read-only; sessions still work.
