@@ -1,5 +1,8 @@
 FROM ubuntu:26.04
 
+ARG OPENCODE_VERSION=latest
+ARG OPENSPEC_VERSION=latest
+
 ENV DEBIAN_FRONTEND=noninteractive
 ENV LANG=C.UTF-8
 ENV LC_ALL=C.UTF-8
@@ -21,7 +24,9 @@ RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
     gh \
     && rm -rf /var/lib/apt/lists/*
 
-RUN npm install -g @opencode/cli
+RUN npm install -g \
+    @opencode/cli@${OPENCODE_VERSION} \
+    @fission-ai/openspec@${OPENSPEC_VERSION}
 
 COPY config/opencode.jsonc config/cli.json /home/ubuntu/.config/opencode/
 
@@ -33,5 +38,3 @@ RUN mkdir -p /home/ubuntu/.config/opencode /home/ubuntu/.local/share/opencode &&
 
 USER ubuntu
 WORKDIR /workspace
-
-ENTRYPOINT ["/bin/bash"]

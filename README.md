@@ -1,435 +1,400 @@
 # sandbox-code
 
-Dockerised development sandbox running [OpenCode](https://opencode.ai) inside an isolated Ubuntu container. The agent has full access inside the container but cannot touch your host system — only the workspace directory you explicitly mount.
+Dockerised OpenCode sandbox for a single project. Each project gets its own Docker Compose stack, the project is mounted at `/workspace`, and OpenCode listens on port 4096. `run` attaches the OpenCode TUI inside the sandbox by default; `run server` exposes the printed URL and password for external clients. No host OpenCode install is required for the TUI.
 
-## Prerequisites
+This repository intentionally does **not** manage external clients: there is no pairing command, QR code, or mobile-specific workflow. The sandbox and the OpenCode runtime are the product; `run` attaches a TUI client inside the sandbox rather than managing a host client.
 
-- [Docker](https://docs.docker.com/get-docker/)
+## Requirements
 
-## Installation
-
-```bash
-git clone https://github.com/your-org/sandbox-code.git ~/sandbox-code
-chmod +x ~/sandbox-code/sandbox-code
-
-# Add to PATH (zsh)
-echo 'export PATH="$HOME/sandbox-code:$PATH"' >> ~/.zshrc
-source ~/.zshrc
-
-# Or for bash
-echo 'export PATH="$HOME/sandbox-code:$PATH"' >> ~/.bashrc
-source ~/.bashrc
-```
+- Docker with the Compose plugin.
+- Docker 29+ for the proxy modes' hardened gateway mode. Older daemons work with a warning and a weaker network boundary.
+- A client: the in-container TUI (`run`), a web browser, or an OpenCode client on the machine you connect from.
 
 ## Quick start
 
-`sandbox-code` works in two phases: a **build** phase that generates an
-inspectable `.sandbox-code/sandbox-run.sh`, and a **run** phase that just
-executes it.
-
 ```bash
-# First-time setup in a project: creates .sandbox-code/sandbox-init.sh and .sandbox-code/sandbox-run.sh
-sandbox-code project init
+cd ~/Developer/myapp
 
-# Configure features (rewrites .sandbox-code/sandbox-run.sh, rebuilds the image, runs init)
-sandbox-code project build --github --whitelist
-
-# Inspect exactly what is enabled
-sandbox-code project features
-
-# Run it (executes .sandbox-code/sandbox-run.sh)
-sandbox-code
+sandbox-code init
+sandbox-code build            # optional; run builds on first use
+sandbox-code run              # attaches the in-container TUI; stops on exit
+sandbox-code run server       # or run the server: prints details, follows logs
+sandbox-code run server -d    # or start the server in the background
 ```
 
-The generated `.sandbox-code/sandbox-run.sh` is a plain bash script — read it,
-edit it, or run it directly with `bash .sandbox-code/sandbox-run.sh`.
+`run` starts the stack, waits for `/api/info`, and attaches the OpenCode TUI inside the `opencode` container. The TUI connects to the sandbox server over loopback, so the host needs only Docker. It requires an interactive terminal on stdin and stdout, and it stops the stack when the TUI exits. Use `--bind 127.0.0.1` for TUI-only projects so the server is not published on the LAN.
+
+`run server` starts the same stack, waits for health, prints the connection details, and follows the Compose logs. Press Ctrl-C to stop the server. `run server -d` starts it in the background and returns immediately. Use `run server` from scripts, CI, or a non-interactive terminal.
+
+The default password is `sandbox-code`; pass `--password <secret>` to `init` to change it.
+
+`run server` output:
+
+```
+Server:    http://127.0.0.1:4096
+           http://192.168.1.20:4096
+Password:  sandbox-code
+Client:    OPENCODE_PASSWORD=sandbox-code opencode --server http://127.0.0.1:4096
+Web UI:    http://127.0.0.1:4096
+Logs:      streaming (Ctrl-C stops the server)
+Stop:      sandbox-code stop
+```
+
+Connect from the host:
+
+```bash
+OPENCODE_PASSWORD=<password> opencode --server http://127.0.0.1:4096
+```
+
+Or open the web UI in a browser and authenticate with the password.
 
 ## API keys
 
-Set any of these environment variables in your host shell (`~/.zshrc`, `~/.bashrc`, or inline):
+Provider API keys are stored once per host:
 
-```bash
-export OPENAI_API_KEY="sk-..."
-export ANTHROPIC_API_KEY="sk-ant-..."
-export DEEPSEEK_API_KEY="sk-..."
-export OPENROUTER_API_KEY="sk-or-..."
-export GOOGLE_API_KEY="..."
-export ZAI_API_KEY="zai-..."
-export OPENCODE_API_KEY="..."
+```
+~/.sandbox-code/config/opencode.env
 ```
 
-Keys are forwarded to the container automatically. Alternatively, you can run `/connect` inside OpenCode — keys stored this way persist across restarts (see [Persistent data](#persistent-data)).
+Mode `0600`, one `KEY=VALUE` per line:
+
+```dotenv
+OPENAI_API_KEY=sk-...
+ANTHROPIC_API_KEY=sk-ant-...
+DEEPSEEK_API_KEY=...
+OPENROUTER_API_KEY=...
+```
+
+- `sandbox-code init` creates and seeds it from the host environment.
+- `sandbox-code run` refreshes keys that are present in the host environment.
+- Keys already in the file but absent from the shell are preserved.
+- Every generated Compose file includes it after `.sandbox-code/.env`, so the global value wins on duplicates.
+- Project `.env` contains no provider API keys.
+- Existing project keys are migrated once on the next `init`/`run`.
+
+Existing projects generated before this behavior need:
+
+```bash
+sandbox-code init --force
+```
+
+to regenerate the Compose file with the global `env_file` entry.
 
 ## Commands
 
-```
-sandbox-code [command] [options]
-```
-
-Without a command, `sandbox-code` runs `.sandbox-code/sandbox-run.sh` (equivalent to
-`sandbox-code run`).
-
 | Command | Description |
 |---|---|
-| `run [options] [-- command...]` | Execute the generated `.sandbox-code/sandbox-run.sh` (default) |
-| `project init` | Create `.sandbox-code/sandbox-init.sh` and an initial `.sandbox-code/sandbox-run.sh` |
-| `project build [options] [-- command...]` | Generate/update `.sandbox-code/sandbox-run.sh`, build the image, and initialise the container |
-| `project features` | List the features currently enabled for the workspace |
-| `project clean` | Remove the container, init marker, generated files and their `.gitignore` entries |
-| `init` | Shortcut for `project init` |
-| `build [options] [-- command...]` | Shortcut for `project build` |
-| `host network blacklist` / `host network whitelist` | Apply firewall rules on the host |
-| `host network clean` | Remove all firewall rules created by sandbox-code |
-| `host network init-blacklist` / `host network init-whitelist` | Create a config template in the workspace |
-| `version` | Print the OpenCode version |
-| `reset` | Delete all persistent data (config, data, gitmirror) |
+| `init` | Generate `.sandbox-code/docker-compose.yml`, `.env`, and `entrypoint.sh` |
+| `build` | Build the image, pull proxy-mode images, validate the Compose file |
+| `run` | Start the stack, wait for health, and attach the in-container TUI (default command); requires an interactive terminal |
+| `run server` | Start the stack, wait for health, print connection details, and follow logs; `-d`/`--detach` returns after startup |
+| `stop` | Stop the stack; `--down` removes the containers |
+| `logs` | Stream logs; `-f` follows, `--tail N`, `--service NAME` |
+| `status` | Show container state, health, URLs, password, egress list size |
+| `features` | Show enabled project features (SSH, GitHub, no-git, hardening, egress mode, init, OpenSpec) |
+| `clean` | Remove the stack and generated files; keeps `sandbox-init.sh` |
+| `reset` | Delete `~/.sandbox-code` (config, OpenCode config/data, mirrors, global env) |
+| `version` | Print the image's OpenCode and OpenSpec versions |
 
-`run` is the default, so `sandbox-code`, `sandbox-code --bash` and
-`sandbox-code -- npm test` are all short for `sandbox-code run ...`.
+`sandbox-code` with no subcommand behaves as `run`, so it attaches the TUI. `sandbox-code pair` is not a command.
 
-### `run` options
+## Inspecting features
 
-`run` executes `.sandbox-code/sandbox-run.sh`. By default it runs the command baked into that
-script; you can override it per launch.
-
-| Flag | Description |
-|---|---|
-| `-w`, `--workspace PATH` | Directory containing `.sandbox-code/sandbox-run.sh` (default: current directory) |
-| `--bash` | Drop into an interactive bash shell instead of the configured command |
-| `-- command...` | Override the command run inside the container for this launch |
+`features` prints the project configuration without starting or stopping the
+stack:
 
 ```bash
-sandbox-code run              # run the configured command (e.g. opencode .)
-sandbox-code run --bash       # open a shell in the sandbox instead
-sandbox-code run -- npm test  # run a one-off command
+sandbox-code features -w ~/Developer/myapp
 ```
 
-The init script always runs first, regardless of the override.
+```text
+Project:     /Users/besil/Developer/myapp
+Container:   sandbox-code-myapp-1a2b3c4d
+Image:       sandbox-code:latest
+Bind:        0.0.0.0:4096
 
-### `project build` options
+SSH:         disabled
+GitHub:      disabled
+No-git:      enabled
+Hardened:    disabled
+Egress:      direct
+Init:        enabled  (…/.sandbox-code/sandbox-init.sh)
+OpenSpec:    disabled
+Egress list: none (direct)
 
-`project build` is the only command that takes the feature flags. It writes them
-into `.sandbox-code/sandbox-run.sh`, rebuilds the Docker image, and then runs the container
-once with a no-op command to resolve the [init script](#init-script) up front —
-so the first real `run` starts instantly. To change features, run it again.
+Data:        ~/.sandbox-code/opencode/data/projects/1a2b3c4d
+Config:      ~/.sandbox-code/opencode/config
+```
 
-| Flag | Description |
+With a proxy egress mode, `Egress list` shows the count and path, for example:
+
+```text
+Egress:      allowlist
+Egress list: 2 domains (…/.sandbox-code/allowlist.txt)
+```
+
+It works while the stack is stopped and does not require a Docker daemon.
+
+## `init`
+
+`init` must be run in a project directory (or with `-w PATH`). It refuses `/`, `$HOME`, and ancestors of `$HOME` unless `--force` is supplied.
+
+| Option | Description |
 |---|---|
-| `-w`, `--workspace PATH` | Directory to mount as `/workspace` (default: current directory) |
-| `--no-cache` | Force a full Docker image rebuild without layer cache |
-| `--ssh` | Mount `~/.ssh` (read-only). **Security: exposes your SSH private keys to the agent** — see [Credential exposure](#credential-exposure) |
-| `--github` | Mount `~/.ssh` (read-only) and `~/.config/gh` (writable). **Security: exposes your SSH keys and GitHub token (rw) to the agent** |
-| `--x11` | Mount X11 socket for clipboard support. **Security: grants the container access to the host display — not just the clipboard.** Usually unnecessary — see [Clipboard](#clipboard) |
-| `--no-git` | Hide the real `.git`, exposing a disposable per-project repo |
-| `--openspec` | Install the [OpenSpec](https://openspec.dev) CLI and run `openspec init --tools opencode` once on first container start (also enables the `openspec-planner` agent — see [OpenSpec](#openspec)) |
-| `--no-init` | Skip the project init script entirely |
-| `--init-script FILENAME` | Init script to run at container start, relative to workspace (default: `.sandbox-code/sandbox-init.sh`) |
-| `--force-init` | Drop the per-project marker so the init script runs again on next launch |
-| `--no-network` | Disable all networking (`--network none`) |
-| `--network NAME` | Use a specific Docker network (default: bridge) |
-| `--blacklist` | Isolate from local/Tailscale subnets, allow internet (`blacklist-networks.conf`) |
-| `--whitelist` | Allow only listed CIDRs, block everything else (`whitelist-networks.conf`) |
+| `-w, --workspace PATH` | Project directory (default: current directory) |
+| `--force` | Overwrite generated files and allow a refused project root |
+| `--port N` | Host port (default: 4096) |
+| `--bind ADDR` | `0.0.0.0` (default), `127.0.0.1`, `lan`, `tailscale`, or an IPv4 address |
+| `--password VALUE` | Fixed server password (default: `sandbox-code`) |
+| `--egress MODE` | Egress policy: `direct` (default), `allowlist`, or `denylist` |
+| `--allow DOMAIN` | Add an allowlist domain (repeatable; `--egress allowlist` only) |
+| `--deny DOMAIN` | Add a denylist domain (repeatable; `--egress denylist` only) |
+| `--hardened` | Read-only config, resource limits, no SSH/GitHub, isolated gateway mode |
+| `--ssh` | Mount `~/.ssh` read-only. **SECURITY: exposes private keys** |
+| `--github` | Mount `~/.ssh` read-only and `~/.config/gh` writable. **SECURITY: exposes GitHub credentials** |
+| `--openspec` | Run `openspec init --tools opencode` once on first start |
+| `--no-git` | Hide the real `.git` behind a disposable repository |
+| `--no-init` | Do not create or run `.sandbox-code/sandbox-init.sh` |
+| `--init-template` | Compatibility flag; `init` creates the script automatically |
+| `--config-ro` | Mount the shared config read-only (implied by `--hardened`) |
+| `--data-dir PATH` | Per-project OpenCode data directory |
+| `--config-dir PATH` | Shared OpenCode config directory |
+| `--memory SIZE` | Container memory limit |
+| `--cpus N` | Container CPU limit |
+| `--pids-limit N` | Container PID limit |
+| `--image TAG` | Sandbox image tag (default: `sandbox-code:latest`) |
+| `--opencode-version V` | OpenCode version baked into the image |
+| `--openspec-version V` | OpenSpec version baked into the image |
 
-`--no-network`, `--network`, `--blacklist` and `--whitelist` are mutually
-exclusive.
+Behavior:
 
-Any arguments after `--` set the **default** command run inside the container:
-
-```bash
-sandbox-code project build -- npm test
-sandbox-code                   # runs npm test
-```
+- Generated files are refused if they already exist unless `--force` is used.
+- `init` copies `templates/sandbox-init.sh` to `.sandbox-code/sandbox-init.sh` by default. The template is fully commented, so it does nothing until you uncomment a section. `--no-init` skips creating/running it; an existing script is never overwritten.
+- The password, port, and bind from an existing `.env` are preserved on `--force` unless overridden.
+- New projects default to the password `sandbox-code`; `init` warns while the default is in use.
+- `init --allow <domain>` or `init --deny <domain>` on an existing project updates **only** the active egress list; the Compose and environment files are untouched.
+- The default bind is `0.0.0.0` and `init`/`run` warn that the server is reachable on the LAN over plain HTTP.
+- `--hardened` is mutually exclusive with `--ssh`/`--github`.
+- Changing `--egress` mode requires `--force`; `--allow` and `--deny` are mutually exclusive.
 
 ## Generated files
 
-All generated files live in the hidden `.sandbox-code/` folder inside the workspace:
+All generated project files live in `.sandbox-code/`:
 
-| File | Written by | Purpose |
-|---|---|---|
-| `sandbox-run.sh` | `project init`, `project build` | The full, inspectable `docker run` command (plus container reuse and init logic) |
-| `sandbox-pre.sh` | `project build --blacklist` / `--whitelist` | Host-side firewall setup, run just before the container starts |
-| `sandbox-post.sh` | `project build --blacklist` / `--whitelist` | Host-side firewall teardown, run when the container exits |
-| `sandbox-cmd` | `run` | The command the container should run for the current launch (read at container start) |
-| `sandbox-init.sh` | `project init` | Per-project init script template (edit it, or delete it for nothing extra) |
-
-`project init` and `project build` also add `.sandbox-code/*` (and the negation
-`!.sandbox-code/sandbox-init.sh`, so the init script stays committable) to the
-workspace `.gitignore` (if not already listed).
-
-Because `.sandbox-code/sandbox-run.sh` is a normal script, it is the single place to look when
-debugging a launch. It accepts an optional argument to override the command run
-inside the container:
-
-```bash
-bash .sandbox-code/sandbox-run.sh              # default command
-bash .sandbox-code/sandbox-run.sh 'exec bash'  # shell instead
-```
-
-This is exactly what `sandbox-code run --bash` / `sandbox-code run -- cmd` do.
-The chosen command is written to `.sandbox-code/sandbox-cmd`, which the container reads at
-start — so an override also works when resuming an existing container.
-`host network blacklist` / `host network whitelist` apply the same rules as the pre-hook,
-but without launching a container.
-
-## Persistent container
-
-The container is **not removed** when you exit — it is stopped and reused on the next
-launch. This keeps everything the [init script](#init-script) installed (Go, Java, Clojure,
-project deps, …) so restarting the sandbox is instant instead of reinstalling packages.
-
-- The container name is deterministic — **`sandbox-code-<workspace-folder-name>`**. When
-  `.sandbox-code/sandbox-run.sh` runs, it resumes the container by name with `docker start`/`attach` if
-  it exists, otherwise it creates a fresh one.
-- Resuming re-runs the container's baked command, which reads `.sandbox-code/sandbox-cmd` — so
-  `sandbox-code run --bash` / `-- cmd` take effect even on an existing container.
-  Mount/feature flags (`--ssh`, `--github`, `--x11`, `--network`) are baked at build time;
-  to change them, run `project build` again and clean the project.
-- To start completely fresh (e.g. to pick up changes to mounts/flags, or re-run init
-  from zero), clean the project instead:
-
-  ```bash
-  sandbox-code project clean
-  ```
-
-  (equivalent to `docker rm -f sandbox-code-<folder-name>` plus removing the
-  generated `.sandbox-code/sandbox-run.sh`, `.sandbox-code/sandbox-pre.sh`,
-  `.sandbox-code/sandbox-post.sh` and `.sandbox-code/sandbox-cmd` files, and
-  their `.gitignore` entries).
-
-## Credential exposure
-
-**`--ssh` and `--github` punch holes in the sandbox by mounting real credentials from your host.** Any process inside the container — including the agent and anything it runs — can read them:
-
-- **`--ssh`** mounts `~/.ssh` read-only. Read-only does **not** prevent use or exfiltration: the agent can read your SSH private keys and authenticate to every host you have access to.
-- **`--github`** mounts `~/.ssh` (read-only) **and** `~/.config/gh` **writable**, which holds your GitHub auth token. The agent can read the token and modify the `gh` configuration.
-
-With outbound networking (the default bridge), these credentials can be exfiltrated — e.g. via prompt injection from untrusted files, issues, or web content the agent processes. Use these flags only when strictly needed, prefer scoped deploy keys and minimal-scope tokens, and combine with `--no-network` or `--whitelist` when working on untrusted input.
-
-## Clipboard
-
-`--x11` exists **only** to share the clipboard, but it grants the container access to the host **display**, not just the clipboard (keylogging, screen capture, input injection into other apps). For copy/paste it is usually unnecessary, because OpenCode's clipboard does not need X11:
-
-- **OSC 52 (no X, no mount).** OpenCode's TUI emits an OSC 52 escape on every copy; your terminal emulator receives it and sets the host clipboard.
-- **Terminal-native selection.** The TUI captures the mouse, but holding **Shift** hands the mouse back to the terminal so you can select and copy with the terminal's own shortcut. Confirmed working in **lxterminal**: Shift+drag to select, then `Ctrl+Shift+C` (paste: `Ctrl+Shift+V`, or middle-click for the primary selection).
-- **Pasting into OpenCode** is just the terminal's paste (`Ctrl+Shift+V`); it never needs `--x11`.
-
-OSC 52 terminal support:
-
-| Terminal | OSC 52 |
+| File | Purpose |
 |---|---|
-| kitty, alacritty, wezterm, foot, Ghostty, Windows Terminal, iTerm2 (enable in preferences) | yes |
-| VTE-based: lxterminal, GNOME Terminal, XFCE Terminal, Terminator | no — use Shift+selection instead |
+| `docker-compose.yml` | The full stack: services, mounts, ports, network, health check |
+| `.env` | Password, bind, port, mode flags (mode 0600) |
+| `entrypoint.sh` | Runs the init script and OpenSpec setup, then `opencode serve` |
+| `sandbox-init.sh` | Created from the template by default; edit it for project dependencies |
+| `allowlist.txt` | Allowlist mode: allowed domains (created with `--egress allowlist`) |
+| `denylist.txt` | Denylist mode: blocked domains (created with `--egress denylist`) |
+| `squid.conf` | Generated Squid config for the active proxy mode |
 
-Through tmux, OSC 52 additionally needs `set -g set-clipboard on` (and `set -g allow-passthrough on` on tmux ≥ 3.3).
+`init` adds `.sandbox-code/*` and `!.sandbox-code/sandbox-init.sh` to `.gitignore`.
 
-`--x11` is therefore effectively only needed if you specifically rely on `xclip`/`xsel` **inside** the container. Otherwise prefer the alternatives above to keep the host display out of the sandbox.
+Proxy egress modes keep their list in `.sandbox-code/allowlist.txt` or
+`.sandbox-code/denylist.txt` and generate `.sandbox-code/squid.conf`. The whole
+`.sandbox-code` directory is mounted read-only inside the container, so the
+agent can read these files but cannot change them. The host remains
+authoritative: edit them on the host and restart the proxy to reload Squid.
 
-## Init script
+## Runtime
 
-The container can run a project-specific initialisation script before OpenCode (or any other main command) starts. This is useful for installing project dependencies, setting environment variables, or any other setup that should happen once per project.
-
-The base image ships **without** language runtimes (Go, Java, Maven, Clojure). To give a project them, copy the [`sandbox-init.sh` template](/templates/sandbox-init.sh) from this repo into the project's `.sandbox-code/` folder as `.sandbox-code/sandbox-init.sh` and trim it to what the project needs. Projects **without** an init script get **nothing extra installed** — the lean base image is the default.
-
-### Behaviour
-
-1. On container start, `sandbox-code` checks whether an init script exists at `/workspace/<name>` (default: `.sandbox-code/sandbox-init.sh`).
-2. If it exists, its content is hashed and compared against a stored marker at `/home/ubuntu/.local/share/opencode/.init-done/<workspace-hash>`.
-3. If no marker exists **or** the init script content has changed, the script is run **as root** inside the container via `sudo`.
-4. On success, the content hash is written to the marker file.
-5. On subsequent launches, if the marker matches the current script content, the init step is skipped entirely — no repeated `npm install` or `apt-get`.
-
-> The marker lives in the persistent `~/.config/sandbox-code/opencode-data/` volume, so it survives container restarts. Run `sandbox-code reset` to wipe all markers globally, or `sandbox-code project build --force-init` for a single project.
-
-### Env vars
-
-Because the script is **executed** as a subprocess (`sudo bash /workspace/.sandbox-code/sandbox-init.sh`) rather than sourced into the OpenCode process, `export` statements in it apply only to that run and are **not** visible to OpenCode or its child processes. Use it to install system packages and project dependencies; to pass an environment variable through to OpenCode, set it in the container command instead (e.g. `sandbox-code project build -- 'MY_VAR=value opencode .'`).
-
-### Example custom `sandbox-init.sh`
+The Compose service runs:
 
 ```bash
-#!/bin/bash
-# Runs as root. Install system deps, project deps, and set env vars.
-
-apt-get update && apt-get install -y --no-install-recommends libpq-dev
-export DATABASE_URL="postgres://localhost:5432/myapp"
-export DEBUG="1"
-
-# Markers track content hash — this script only runs when its content changes.
+opencode serve --hostname 0.0.0.0 --port 4096
 ```
 
-Place the script in the project's `.sandbox-code/` folder, make it executable, and launch normally:
+- The project is mounted at `/workspace` and is the server's working directory.
+- The shared config is mounted at `/home/ubuntu/.config/opencode`.
+- Each project has its own data directory at `/home/ubuntu/.local/share/opencode`, so sessions and credentials are isolated between projects.
+- The server password comes from `OPENCODE_PASSWORD`; clients use HTTP Basic auth (user `opencode`).
+- A Compose health check polls `/api/info`. `run` and `run server` also poll it from the host so the printed URL is ready.
+- `stop` preserves the container and its init-installed packages. `clean` removes the stack but keeps `sandbox-init.sh`; `clean --purge-data` also deletes the project's sessions.
+
+`run` keeps that server and attaches a second process inside the same container:
 
 ```bash
-sandbox-code -w ~/projects/myapp
+docker compose exec -it -w /workspace opencode opencode --server http://127.0.0.1:4096
 ```
 
-### CLI flags
+The TUI uses the same `/workspace`, config, per-project data, and password. It is a client of the existing server, not a second server, so the host needs only Docker. The stack stops when the TUI exits.
 
-The init-script flags live on `project build` (they are baked into `.sandbox-code/sandbox-run.sh`):
+The entrypoint runs `.sandbox-code/sandbox-init.sh` as root when it exists and its content hash changed. Every project gets this file from the template by default; it is fully commented, so it is a no-op until edited. `--no-init` skips creating/running it. Init failures prevent the server from starting.
 
-| Flag | Description |
-|------|-------------|
-| `--init-script FILENAME` | Custom init script filename relative to `/workspace` (default: `.sandbox-code/sandbox-init.sh`) |
-| `--force-init` | Drop the per-project marker, forcing the init script to run again on the next launch |
-| `--no-init` | Skip the init script entirely, even if it exists |
+### Adding project dependencies
+
+Edit `.sandbox-code/sandbox-init.sh` and uncomment the section you need, or add your own commands. The script runs as root before the server starts. Use `sudo -u ubuntu` for project tooling so the workspace does not get root-owned files:
 
 ```bash
-# Use a different filename
-sandbox-code project build --init-script setup.sh
-
-# Force re-run (e.g. after changing dependencies in the script)
-sandbox-code project build --force-init
-
-# Skip init entirely
-sandbox-code project build --no-init
+sudo -u ubuntu bash -lc 'cd /workspace && npm ci'
 ```
+
+With `--egress allowlist`, package domains must be allowlisted before the script runs:
+
+```bash
+sandbox-code init --allow archive.ubuntu.com \
+  --allow security.ubuntu.com \
+  --allow deb.nodesource.com \
+  --allow registry.npmjs.org
+```
+
+`.sandbox-code` is mounted read-only inside the container, so the init script cannot write there; use `/workspace` or the project data directory.
+
+The content-hash marker lives in the project's data directory. If a container is recreated with the same script content, the init step is skipped; remove `<data-dir>/.init-done` (printed by `sandbox-code status`) or change the script to force a re-run.
+
+The seeded OpenCode configuration allows `.env`/`.env.*` reads and denies the `question` tool, so an unsupervised agent does not wait for a client to approve common actions or answer a question.
+
+## Default networking
+
+Without a proxy egress mode (`--egress direct`, the default), the stack is a single service on the default bridge network:
+
+```yaml
+ports:
+  - "0.0.0.0:4096:4096"
+```
+
+This is simple and works for LAN clients, but the container can reach your LAN and the server is plain HTTP. Use `--bind 127.0.0.1` with an SSH tunnel, or bind a Tailscale address, when the network is not trusted.
+
+`run` (the TUI) does not need the published port because the TUI connects over loopback, but the stack still publishes it as configured. For TUI-only projects, initialize with `--bind 127.0.0.1` so the server is not exposed on the LAN.
+
+## Proxy egress modes
+
+`--egress allowlist` and `--egress denylist` generate three services:
+
+```
+host client ──published port──► port-forward (internal + egress)
+                                      │
+                                      ▼
+                                 opencode (internal only)
+                                      │
+                                      ▼
+                                 squid (internal + egress) ──► allowlist or denylist policy
+```
+
+- `opencode` is attached only to a network with `internal: true`; it has no default route and no published ports.
+- `egress-proxy` (Squid) is dual-homed and is the only egress path.
+  - **allowlist**: HTTPS `CONNECT` is allowed only to listed domains; everything else is denied. An empty list blocks all egress.
+  - **denylist**: listed domains are denied; everything else is allowed. An empty list allows all egress.
+- `port-forward` is dual-homed and publishes the host port, forwarding to `opencode:4096`.
+- The internal network uses `gateway_mode_ipv4: isolated` on Docker 29+ so the container cannot reach host services through the bridge gateway. Older daemons fall back to `internal: true` and `init` warns.
+
+Allowlist mode starts **empty**. Until you add a domain, the agent cannot reach a model:
+
+```bash
+sandbox-code init --egress allowlist --allow api.example.com
+# or edit .sandbox-code/allowlist.txt
+```
+
+Denylist mode starts empty as well, which allows all egress. Add the domains to block:
+
+```bash
+sandbox-code init --egress denylist --deny bad.example.com
+# or edit .sandbox-code/denylist.txt
+```
+
+Denylist mode is **weaker** than allowlist mode: any unlisted destination remains reachable. Use it as a policy filter, not as isolation.
+
+Package installs run through the proxy too. If your init script needs apt or npm, add the relevant registries to the allowlist:
+
+```bash
+sandbox-code init --allow archive.ubuntu.com \
+  --allow security.ubuntu.com \
+  --allow registry.npmjs.org
+```
+
+Denied requests are recorded in the proxy's access log. `sandbox-code logs --service egress-proxy` shows proxy container output; the access log is `/var/log/squid/access.log` inside the proxy container.
+
+DNS is not filtered by the default profile. The internal network blocks traffic, but name resolution may still leave the sandbox. A DNS-filtering sidecar is a deliberate future enhancement.
+
+## Clients
+
+The sandbox does not pair or manage external clients. Use `run` for the built-in TUI, or `run server` for the printed URL and password.
+
+### No host OpenCode installed
+
+```bash
+sandbox-code run
+```
+
+This starts the stack and attaches the OpenCode TUI inside the sandbox. The host only needs Docker. The TUI connects to the sandbox server over loopback with the configured password; it is a client, not a second server.
+
+`run` requires an interactive terminal on stdin and stdout. The stack stops when the TUI exits. For TUI-only projects, initialize with `--bind 127.0.0.1` so the server is not exposed on the LAN.
+
+### Host terminal
+
+```bash
+OPENCODE_PASSWORD=<password> opencode --server http://127.0.0.1:4096
+```
+
+Run the command **without a directory argument**. The client sends its current host directory to the server; the container cannot resolve it and the TUI falls back to `/workspace`. Passing a directory that exists only on the host is unreliable (OpenCode issue #47665), and `opencode run --server` from a host-only directory fails with a 500 (issue #52394). The bare TUI is the supported path.
+
+Web UI: open `http://<host>:<port>` and sign in with the password.
+
+Mobile/other clients: point them at the same URL and password. Pairing links are intentionally out of scope for this repository.
+
+Keep the host client and the image's OpenCode version reasonably close; `sandbox-code version` reports the image versions.
 
 ## OpenSpec
 
-Pass `--openspec` to `project build` to set up [OpenSpec](https://openspec.dev) — spec-driven development — inside the sandbox:
+The image installs both `@opencode/cli` and `@fission-ai/openspec`. `init --openspec` adds a one-time `openspec init --tools opencode --scope project --no-animation` step to the entrypoint, keyed by a marker in the project data directory. That creates `openspec/` and the project-scoped agent skills (`.agents/skills/`). The `opencode-2-openspec-plugin` configured in `config/opencode.jsonc` activates once the project contains OpenSpec files.
 
-```bash
-sandbox-code project build --openspec
-```
+## Security
 
-On the first container start (which happens during the build), `sandbox-code`:
+- The server is **plain HTTP**. The password protects API access, but traffic on an untrusted network can be intercepted. Prefer `--bind 127.0.0.1` with an SSH tunnel, or a Tailscale address.
+- The default password is **`sandbox-code`**. It is a known value, so anyone who can reach the port can control the sandbox. Change it with `--password <secret>` (and re-run `init --force`), especially when binding to `0.0.0.0`.
+- `run` still starts the server and publishes it as configured, so the default-password and LAN warnings apply. Use `--bind 127.0.0.1` for TUI-only projects.
+- `--ssh` and `--github` deliberately punch holes in the sandbox. Do not combine them with unsupervised runs on untrusted input.
+- The proxy egress modes reduce filesystem and network exposure but are not a kernel-hard boundary. For stronger isolation, run Docker inside a Linux VM or use a gVisor/Kata runtime.
+- `.sandbox-code/` is **trusted project input** and is mounted read-only inside the container. The agent can read the Compose file, egress lists, Squid config, init script, and `.env`, but cannot modify them. Host-side edits remain trusted input; review them before restarting an unsupervised agent. The mount protects writes, not confidentiality.
+- API keys in `~/.sandbox-code/config/opencode.env` and the container are readable by the agent. Use scoped keys and rotate them if a run is compromised.
 
-1. Installs the OpenSpec CLI: `npm install -g @fission-ai/openspec@latest`.
-2. Runs `openspec init --tools opencode` in `/workspace`, creating the `openspec/` folder and the `.opencode/` skills/commands (`/opsx-apply`, …).
+## Data and reset
 
-Both steps are guarded by a marker in the persistent `opencode-data` volume, so they run **once per project**. They re-run when the container is recreated or with `--force-init`, and `project clean` removes the marker.
-
-Because the install and `openspec init` need network access, `--openspec` is incompatible with `--no-network`.
-
-### The `openspec-planner` agent
-
-`--openspec` also relies on the [`opencode-2-openspec-plugin`](https://github.com/besil/opencode-2-openspec-plugin) plugin, which adds an **`openspec-planner`** primary agent (the "OpenSpec Architect"): it may write OpenSpec documents (`openspec/**`, `specs/**`, `project.md`, `AGENTS.md`) while keeping the rest of the codebase read-only, so planning never leaks into implementation. The plugin activates only when it detects an OpenSpec project.
-
-The plugin and the agent's model are declared in the persistent OpenCode config (`config/opencode.jsonc` → `~/.config/sandbox-code/opencode-config/`). The `openspec-planner` agent is mapped to `openrouter/deepseek/deepseek-v4-pro` — a high-reasoning model, which OpenSpec recommends for planning. The plugin uses OpenCode V2's agent upsert, so the model declared under `agents.openspec-planner` is preserved.
-
-> The OpenCode config is seeded **once**. If you already have a `~/.config/sandbox-code/opencode-config/opencode.jsonc`, the new `plugins`/`openspec-planner` entries are not added automatically — run `sandbox-code reset` or add them manually.
-
-## Persistent data
-
-OpenCode's configuration and state live on the **host**, under `~/.config/sandbox-code/`, and are bind-mounted into the container. The container itself is disposable — `project clean` (or `docker rm -f sandbox-code-<folder>`) deletes it — so these mounts are what keep your setup, credentials and init progress across restarts and rebuilds.
-
-| Host path | Mounted at | Holds |
-|---|---|---|
-| `~/.config/sandbox-code/opencode-config/` | `/home/ubuntu/.config/opencode` | OpenCode config: `opencode.jsonc`, `cli.json` |
-| `~/.config/sandbox-code/opencode-data/` | `/home/ubuntu/.local/share/opencode` | OpenCode data: credentials stored via `/connect`, sessions, and the `.init-done/` markers |
-| `~/.config/sandbox-code/gitmirror/` | `/workspace/.git` (per project, `--no-git` only) | Disposable per-workspace git repos |
-
-### Config seeding
-
-`opencode.jsonc` and `cli.json` are copied from this repo's `config/` into `opencode-config/` **once**, and only if they do not already exist. Repo updates therefore never overwrite your local edits — to pick up new defaults, add them manually or run `sandbox-code reset`.
-
-### Init markers
-
-The "already initialised" state for the [init script](#init-script) (and for OpenSpec) lives in the `opencode-data` volume, keyed by a hash of the workspace and the init-script name:
-
-```
-~/.config/sandbox-code/opencode-data/.init-done/<workspace-key>
-```
-
-Because the key includes the init script's name, changing `--init-script` re-runs init once. `--force-init` drops the marker, `project clean` removes this project's marker, and `reset` clears all markers.
-
-### Wiping state
-
-```bash
-sandbox-code reset          # configuration, data and gitmirror
-sandbox-code project clean  # this project's container, markers and generated files
-```
-
-> **Upgrading an existing install:** this sandbox now targets OpenCode V2, which reads `cli.json` (not the V1 `tui.json`) and uses the V2 `agents`/`plugins` config keys. Seeded config files are written only once, so delete the old files in `~/.config/sandbox-code/opencode-config/` (or run `sandbox-code reset`, which also clears stored credentials) and rebuild to pick up the new layout.
-
-## Network isolation
-
-Use `sandbox-code project build --blacklist` or `sandbox-code project build --whitelist` to bake
-network restrictions into `.sandbox-code/sandbox-run.sh`. The build step also generates
-`.sandbox-code/sandbox-pre.sh` (applies the firewall rules before the container starts) and
-`.sandbox-code/sandbox-post.sh` (removes them when it exits), and creates the Docker network
-if needed. Applying rules requires `sudo` on the host.
-
-Both config files live in the workspace root. Create a starting template with:
-
-```bash
-sandbox-code host network init-blacklist   # or host network init-whitelist
-```
-
-| Mode | Config file | Behaviour |
-|---|---|---|
-| blacklist | `blacklist-networks.conf` | Block listed CIDRs, allow everything else |
-| whitelist | `whitelist-networks.conf` | Allow only listed CIDRs, block everything else |
-
-Config file format (first two lines = Docker network name + subnet, rest = CIDRs):
-
-```
-sandbox-code-caged
-172.30.0.0/16
-# comments start with #
-10.0.0.0/8
-172.16.0.0/12
-192.168.0.0/16
-100.64.0.0/10
-169.254.0.0/16
-```
-
-Apply or clean the rules on the host without launching a container:
-
-```bash
-sandbox-code host network blacklist     # apply the blacklist rules
-sandbox-code host network whitelist     # apply the whitelist rules
-sandbox-code host network clean         # remove all sandbox-code firewall rules
-```
-
-## Image contents
-
-The base image ships only what OpenCode needs to run (Node.js) plus universal system
-tools. Language runtimes, browsers, and optional utilities are **not** baked in —
-install them per project via the [init script](#init-script).
-
-| Tool | Version |
+| Host path | Holds |
 |---|---|
-| Ubuntu | 26.04 |
-| Node.js | 22 LTS |
-| Python | 3.14 |
-| GitHub CLI | ✓ |
-| build-essential | ✓ |
-| git, curl, wget, vim, jq | ✓ |
-| OpenCode | latest |
+| `~/.sandbox-code/config/opencode.env` | Global API keys (mode 0600) |
+| `~/.sandbox-code/opencode/config/` | Shared OpenCode config |
+| `~/.sandbox-code/opencode/data/projects/<hash>/` | Per-project sessions, credentials, init markers |
+| `<project>/.sandbox-code/` | Generated stack, egress lists, Squid config, init script |
+| `~/.sandbox-code/gitmirror/` | Disposable `--no-git` repositories |
 
-### Optional packages on demand
+`sandbox-code clean` removes the stack and generated project files. `sandbox-code clean --purge-data` also removes the project's sessions. `sandbox-code reset` removes all host-side sandbox-code state.
 
-There is **no** built-in default installer — a project gets exactly what its own
-`.sandbox-code/sandbox-init.sh` installs (cached once per project by content hash). Use the
-[`sandbox-init.sh` template](/templates/sandbox-init.sh) from this repo as a starting point,
-or these snippets inside a custom per-project init script, examples:
+### Moving from `~/.config/sandbox-code`
 
-| Package | Init script snippet |
-|---|---|
-| Go | `apt-get install -y golang` |
-| Java / Maven | `apt-get install -y temurin-26-jdk maven` |
-| Clojure | `curl -L -O https://github.com/clojure/brew-install/releases/latest/download/linux-install.sh && chmod +x linux-install.sh && ./linux-install.sh` |
-| Chromium (headless) | `apt-get install -y chromium-browser` (⚠ Ubuntu's pkg is a snap wrapper that may not run inside a container; fallback: `npx playwright install --with-deps chromium`) |
-| PDF utils | `apt-get install -y poppler-utils` |
-| Network diagnostics | `apt-get install -y gping bind9-dnsutils iproute2 iputils-ping` |
-| Clipboard | `apt-get install -y xclip xsel` |
-| Readline wrapper | `apt-get install -y rlwrap` |
+Host state now lives in `~/.sandbox-code`. The old path is not read, migrated, or cleaned automatically. Back up anything you need, remove the old directory, and re-initialize each project:
 
-Projects without a `.sandbox-code/sandbox-init.sh` get **nothing** extra installed.
-
-## Using in other projects
-
-The `sandbox-code:latest` image can be added directly to any `docker-compose.yml`:
-
-```yaml
-services:
-  sandbox:
-    image: sandbox-code:latest
-    stdin_open: true
-    tty: true
-    volumes:
-      - .:/workspace
-    environment:
-      - OPENAI_API_KEY=${OPENAI_API_KEY}
+```bash
+cp -a ~/.config/sandbox-code ~/sandbox-code-backup   # optional backup
+rm -rf ~/.config/sandbox-code
+sandbox-code init --force                            # in each project
 ```
+
+## Migrating from the TUI-based version
+
+The old version generated `.sandbox-code/sandbox-run.sh` and launched an interactive TUI. To migrate:
+
+```bash
+docker rm -f sandbox-code-<folder-name>   # old persistent container
+sandbox-code init
+sandbox-code build
+sandbox-code run
+```
+
+Existing host state under `~/.config/sandbox-code` is not migrated; move it as described in "Moving from `~/.config/sandbox-code`" above. If `~/.sandbox-code` already exists, the new unsupervised permission rules are not applied automatically; add them manually or run `sandbox-code reset` and re-init.
+
+## Troubleshooting
+
+- **The agent cannot reach a model in allowlist mode** — the allowlist is empty or missing the provider domain. Add it with `sandbox-code init --allow <domain>`, then `sandbox-code run`.
+- **Package installs fail during init** — add the package registry domains (`archive.ubuntu.com`, `security.ubuntu.com`, `registry.npmjs.org`, etc.) to the allowlist.
+- **`run` or `run server` times out** — inspect `sandbox-code logs`, then `sandbox-code logs --service egress-proxy`. A failed init script also stops the server.
+- **API keys are missing in a project** — they should be in `~/.sandbox-code/config/opencode.env`; run `sandbox-code run` to refresh, or add them to that file directly.
+- **Port already in use** — re-run `init --force --port <free-port>` or stop the other process.
+- **Docker 29+ warning** — the proxy stack falls back to `internal: true`; host services on the bridge gateway may be reachable. Upgrade Docker for `gateway_mode_ipv4: isolated`.
+- **Host TUI opens the wrong project** — connect without a directory argument. The client falls back to `/workspace` when the host path is unavailable in the container.
+- **Client/server version mismatch** — `sandbox-code version` prints the image versions; upgrade the host client to match.
+- **`run` fails without a terminal** — the default mode attaches the TUI and requires an interactive TTY on stdin and stdout. Use `run server` or `run server -d` from scripts and CI.
+- **TUI settings fail in `--hardened` mode** — the config mount is read-only; sessions still work.
