@@ -90,9 +90,9 @@ to regenerate the Compose file with the global `env_file` entry.
 | `run server` | Start the stack, wait for health, print connection details, and follow logs; `-d`/`--detach` returns after startup |
 | `stop` | Stop the stack; `--down` removes the containers |
 | `logs` | Stream logs; `-f` follows, `--tail N`, `--service NAME` |
-| `status` | Show container state, health, URLs, password, egress list size |
-| `features` | Show enabled project features (SSH, GitHub, no-git, hardening, egress mode, init, OpenSpec) |
-| `clean` | Remove the stack and generated files; keeps `sandbox-init.sh` |
+| `status` | Show container state, health, URL or TUI-only mode, password, egress list size |
+| `features` | Show enabled project features (SSH, GitHub, no-git, masks, hardening, egress, publish, init, OpenSpec) |
+| `clean` | Remove the stack and generated files; keeps `sandbox-init.sh`; removes an empty `.sandbox-code` |
 | `reset` | Delete `~/.sandbox-code` (config, OpenCode config/data, mirrors, global env) |
 | `version` | Print the image's OpenCode and OpenSpec versions |
 
@@ -112,10 +112,12 @@ Project:     /Users/besil/Developer/myapp
 Container:   sandbox-code-myapp-1a2b3c4d
 Image:       sandbox-code:latest
 Bind:        0.0.0.0:4096
+Publish:     enabled
 
 SSH:         disabled
 GitHub:      disabled
-No-git:      enabled
+No-git:      disabled
+Masks:       .git
 Hardened:    disabled
 Egress:      direct
 Init:        enabled  (…/.sandbox-code/sandbox-init.sh)
@@ -133,6 +135,13 @@ Egress:      allowlist
 Egress list: 2 domains (…/.sandbox-code/allowlist.txt)
 ```
 
+For `internet-only`:
+
+```text
+Egress:      internet-only
+Egress list: none (internet-only, LAN blocked)
+```
+
 It works while the stack is stopped and does not require a Docker daemon.
 
 ## `init`
@@ -146,16 +155,18 @@ It works while the stack is stopped and does not require a Docker daemon.
 | `--port N` | Host port (default: 4096) |
 | `--bind ADDR` | `0.0.0.0` (default), `127.0.0.1`, `lan`, `tailscale`, or an IPv4 address |
 | `--password VALUE` | Fixed server password (default: `sandbox-code`) |
-| `--egress MODE` | Egress policy: `direct` (default), `allowlist`, or `denylist` |
+| `--egress MODE` | Egress policy: `direct` (default), `allowlist`, `denylist`, or `internet-only` |
 | `--allow DOMAIN` | Add an allowlist domain (repeatable; `--egress allowlist` only) |
 | `--deny DOMAIN` | Add a denylist domain (repeatable; `--egress denylist` only) |
-| `--hardened` | Read-only config, resource limits, no SSH/GitHub, isolated gateway mode |
+| `--hardened` | Read-only config, default resource limits, no SSH/GitHub; proxy gateway isolation when supported |
 | `--ssh` | Mount `~/.ssh` read-only. **SECURITY: exposes private keys** |
 | `--github` | Mount `~/.ssh` read-only and `~/.config/gh` writable. **SECURITY: exposes GitHub credentials** |
 | `--openspec` | Run `openspec init --tools opencode` once on first start |
-| `--no-git` | Hide the real `.git` behind a disposable repository |
+| `--no-git` | Alias for `--mask .git` |
+| `--mask PATH` | Mask a workspace-relative path inside the container (repeatable; default: `.git`) |
+| `--no-mask PATH` | Remove a path from the default mask set (repeatable; e.g. `.git`) |
+| `--no-publish` | Do not publish the OpenCode port; use the in-container TUI only |
 | `--no-init` | Do not create or run `.sandbox-code/sandbox-init.sh` |
-| `--init-template` | Compatibility flag; `init` creates the script automatically |
 | `--config-ro` | Mount the shared config read-only (implied by `--hardened`) |
 | `--data-dir PATH` | Per-project OpenCode data directory |
 | `--config-dir PATH` | Shared OpenCode config directory |
@@ -170,12 +181,16 @@ Behavior:
 
 - Generated files are refused if they already exist unless `--force` is used.
 - `init` copies `templates/sandbox-init.sh` to `.sandbox-code/sandbox-init.sh` by default. The template is fully commented, so it does nothing until you uncomment a section. `--no-init` skips creating/running it; an existing script is never overwritten.
-- The password, port, and bind from an existing `.env` are preserved on `--force` unless overridden.
+- The password, port, bind, and egress mode from an existing `.env` are preserved on `--force` unless overridden.
+- `--force` resets `--mask`, `--no-mask`, `--no-publish`, config/data paths, image, versions, and resource limits unless repeated.
 - New projects default to the password `sandbox-code`; `init` warns while the default is in use.
 - `init --allow <domain>` or `init --deny <domain>` on an existing project updates **only** the active egress list; the Compose and environment files are untouched.
-- The default bind is `0.0.0.0` and `init`/`run` warn that the server is reachable on the LAN over plain HTTP.
+- `.git` is masked by default. Use `--no-mask .git` to expose the real repository, or `--mask PATH` to hide additional paths.
+- `--no-publish` creates a TUI-only stack without `port-forward`; `run server` requires a published port and rejects this mode.
+- The default bind is `0.0.0.0`; `init` warns that the server is reachable on the LAN over plain HTTP. With `--no-publish` the warning is skipped.
 - `--hardened` is mutually exclusive with `--ssh`/`--github`.
 - Changing `--egress` mode requires `--force`; `--allow` and `--deny` are mutually exclusive.
+- `--egress internet-only` uses the proxy with private-network ACLs and does not use `--allow`/`--deny`.
 
 ## Generated files
 
@@ -190,6 +205,7 @@ All generated project files live in `.sandbox-code/`:
 | `allowlist.txt` | Allowlist mode: allowed domains (created with `--egress allowlist`) |
 | `denylist.txt` | Denylist mode: blocked domains (created with `--egress denylist`) |
 | `squid.conf` | Generated Squid config for the active proxy mode |
+| `masks/empty` | Empty file used for file masks |
 
 `init` adds `.sandbox-code/*` and `!.sandbox-code/sandbox-init.sh` to `.gitignore`.
 
@@ -198,6 +214,36 @@ Proxy egress modes keep their list in `.sandbox-code/allowlist.txt` or
 `.sandbox-code` directory is mounted read-only inside the container, so the
 agent can read these files but cannot change them. The host remains
 authoritative: edit them on the host and restart the proxy to reload Squid.
+
+Each project has its own egress list, `squid.conf`, proxy container, and network;
+there is no global egress policy. `init --allow`/`--deny` updates only the
+current workspace and regenerates `squid.conf` from the active list. Editing
+`squid.conf` by hand works until the next `init --allow`/`--deny` or
+`init --force` regenerates it.
+
+## OpenCode configuration
+
+The repository `config/` directory is a **seed source only**. It contains the
+default `opencode.jsonc` and `cli.json`; the Docker image no longer copies them.
+
+At runtime, the authoritative OpenCode configuration is the host directory:
+
+```text
+~/.sandbox-code/opencode/config/
+```
+
+or the path supplied with `--config-dir`. That directory is mounted at
+`/home/ubuntu/.config/opencode`.
+
+- `init`, `build`, and `run` seed missing files from the repository defaults.
+- Existing files are never overwritten; user edits always win.
+- The config is shared by all projects by default. Use `--config-dir` for a
+  project-specific configuration.
+- The mount is read-write by default, so the TUI can save settings.
+  `--config-ro` and `--hardened` make it read-only.
+- API keys belong in `~/.sandbox-code/config/opencode.env`, not in the
+  repository config or project `.env`. OAuth/auth state is not part of the
+  versioned config.
 
 ## Runtime
 
@@ -208,10 +254,13 @@ opencode serve --hostname 0.0.0.0 --port 4096
 ```
 
 - The project is mounted at `/workspace` and is the server's working directory.
-- The shared config is mounted at `/home/ubuntu/.config/opencode`.
+- The host config directory (`~/.sandbox-code/opencode/config/` by default) is
+  the source of truth and is mounted at `/home/ubuntu/.config/opencode`.
 - Each project has its own data directory at `/home/ubuntu/.local/share/opencode`, so sessions and credentials are isolated between projects.
 - The server password comes from `OPENCODE_PASSWORD`; clients use HTTP Basic auth (user `opencode`).
-- A Compose health check polls `/api/info`. `run` and `run server` also poll it from the host so the printed URL is ready.
+- A Compose health check polls `/api/info`. With a published port, `run` and `run server` also poll it from the host so the printed URL is ready.
+- If startup or the host health check fails, the CLI prints recent logs and stops the stack.
+- With `--no-publish`, `run` uses the Compose health check and the in-container TUI; `status` checks health through `docker compose exec`.
 - `stop` preserves the container and its init-installed packages. `clean` removes the stack but keeps `sandbox-init.sh`; `clean --purge-data` also deletes the project's sessions.
 
 `run` keeps that server and attaches a second process inside the same container:
@@ -258,11 +307,12 @@ ports:
 
 This is simple and works for LAN clients, but the container can reach your LAN and the server is plain HTTP. Use `--bind 127.0.0.1` with an SSH tunnel, or bind a Tailscale address, when the network is not trusted.
 
-`run` (the TUI) does not need the published port because the TUI connects over loopback, but the stack still publishes it as configured. For TUI-only projects, initialize with `--bind 127.0.0.1` so the server is not exposed on the LAN.
+`run` (the TUI) does not need the published port because the TUI connects over loopback, but the stack still publishes it as configured. For TUI-only projects, use `--no-publish` to omit the port and `port-forward`; `--bind 127.0.0.1` remains useful when a server is published on loopback only.
 
 ## Proxy egress modes
 
-`--egress allowlist` and `--egress denylist` generate three services:
+`--egress allowlist`, `--egress denylist`, and `--egress internet-only`
+generate a proxy stack:
 
 ```
 host client ──published port──► port-forward (internal + egress)
@@ -271,14 +321,18 @@ host client ──published port──► port-forward (internal + egress)
                                  opencode (internal only)
                                       │
                                       ▼
-                                 squid (internal + egress) ──► allowlist or denylist policy
+                                 squid (internal + egress) ──► egress policy
 ```
+
+With `--no-publish`, `port-forward` is omitted and only `opencode` +
+`egress-proxy` remain.
 
 - `opencode` is attached only to a network with `internal: true`; it has no default route and no published ports.
 - `egress-proxy` (Squid) is dual-homed and is the only egress path.
   - **allowlist**: HTTPS `CONNECT` is allowed only to listed domains; everything else is denied. An empty list blocks all egress.
   - **denylist**: listed domains are denied; everything else is allowed. An empty list allows all egress.
-- `port-forward` is dual-homed and publishes the host port, forwarding to `opencode:4096`.
+  - **internet-only**: public HTTP/HTTPS is allowed, private/reserved networks are denied by Squid ACLs. It does not use a domain list.
+- `port-forward` is dual-homed and publishes the host port, forwarding to `opencode:4096`; it is omitted with `--no-publish`.
 - The internal network uses `gateway_mode_ipv4: isolated` on Docker 29+ so the container cannot reach host services through the bridge gateway. Older daemons fall back to `internal: true` and `init` warns.
 
 Allowlist mode starts **empty**. Until you add a domain, the agent cannot reach a model:
@@ -308,6 +362,39 @@ sandbox-code init --allow archive.ubuntu.com \
 Denied requests are recorded in the proxy's access log. `sandbox-code logs --service egress-proxy` shows proxy container output; the access log is `/var/log/squid/access.log` inside the proxy container.
 
 DNS is not filtered by the default profile. The internal network blocks traffic, but name resolution may still leave the sandbox. A DNS-filtering sidecar is a deliberate future enhancement.
+
+Internet-only mode is the simple “Internet yes, LAN no” profile:
+
+```bash
+sandbox-code init --egress internet-only
+```
+
+Private/reserved networks are denied by Squid; public HTTP/HTTPS is allowed.
+It does not use a domain list.
+
+## Masks and TUI-only
+
+`.git` is masked by default. Additional workspace-relative paths can be hidden:
+
+```bash
+sandbox-code init --mask .env --mask secrets/
+```
+
+Directory masks use `tmpfs`; file masks bind an empty read-only file. Existing
+paths are never modified on the host. Remove a default mask with:
+
+```bash
+sandbox-code init --no-mask .git
+```
+
+For TUI-only projects, omit the published port and the proxy port-forwarder:
+
+```bash
+sandbox-code init --egress internet-only --no-publish
+sandbox-code run
+```
+
+`run server` requires a published port and rejects a `--no-publish` project.
 
 ## Clients
 
@@ -359,7 +446,7 @@ The image installs both `@opencode/cli` and `@fission-ai/openspec`. `init --open
 | `~/.sandbox-code/opencode/config/` | Shared OpenCode config |
 | `~/.sandbox-code/opencode/data/projects/<hash>/` | Per-project sessions, credentials, init markers |
 | `<project>/.sandbox-code/` | Generated stack, egress lists, Squid config, init script |
-| `~/.sandbox-code/gitmirror/` | Disposable `--no-git` repositories |
+| `~/.sandbox-code/gitmirror/` | Legacy `--no-git` mirrors (no longer created) |
 
 `sandbox-code clean` removes the stack and generated project files. `sandbox-code clean --purge-data` also removes the project's sessions. `sandbox-code reset` removes all host-side sandbox-code state.
 

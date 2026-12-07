@@ -125,6 +125,34 @@ class FeaturesTests(unittest.TestCase):
         self.assertIn("Egress:      allowlist", text)
         self.assertIn("1 domains", text)
 
+    def test_masks_are_reported(self):
+        helpers.write_env(helpers.env_path(self.project), {
+            "OPENCODE_PASSWORD": "secret",
+            "SANDBOX_BIND": "127.0.0.1",
+            "SANDBOX_PORT": "4096",
+            "SANDBOX_EGRESS_MODE": "direct",
+            "SANDBOX_MASKS": '[".git",".env"]',
+            "SANDBOX_NO_INIT": "0",
+            "SANDBOX_OPENSPEC": "0",
+        })
+        text = self.output()
+        self.assertIn("Masks:       .git, .env", text)
+
+    def test_internet_only_and_no_publish(self):
+        helpers.write_env(helpers.env_path(self.project), {
+            "OPENCODE_PASSWORD": "secret",
+            "SANDBOX_BIND": "127.0.0.1",
+            "SANDBOX_PORT": "4096",
+            "SANDBOX_EGRESS_MODE": "internet-only",
+            "SANDBOX_NO_PUBLISH": "1",
+            "SANDBOX_NO_INIT": "0",
+            "SANDBOX_OPENSPEC": "0",
+        })
+        text = self.output()
+        self.assertIn("Egress:      internet-only", text)
+        self.assertIn("Egress list: none (internet-only, LAN blocked)", text)
+        self.assertIn("Publish:     disabled", text)
+
     def test_uninitialized(self):
         helpers.compose_path(self.project).unlink()
         with self.assertRaises(helpers.SandboxError):

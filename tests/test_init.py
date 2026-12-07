@@ -33,8 +33,10 @@ def make_args(workspace: pathlib.Path, **overrides):
         password=None,
         openspec=False,
         no_git=False,
+        mask=None,
+        no_mask=None,
+        no_publish=False,
         no_init=False,
-        init_template=False,
         memory=None,
         cpus=None,
         pids_limit=None,
@@ -337,6 +339,92 @@ class InitTests(unittest.TestCase):
             helpers.read_allowlist(self.project),
             ["a.example.com", "b.example.com"],
         )
+
+    def test_internet_only_compose_uses_private_acl(self):
+        with mock.patch.object(helpers, "gateway_mode_supported", return_value=True):
+            self.assertEqual(
+                init_cmd.run(self.args(egress="internet-only")),
+                0,
+            )
+        compose = helpers.compose_path(self.project).read_text()
+        self.assertIn("egress-proxy:", compose)
+        self.assertIn("internal: true", compose)
+        values = helpers.read_env(helpers.env_path(self.project))
+        self.assertEqual(values["SANDBOX_EGRESS_MODE"], "internet-only")
+        conf = helpers.squid_conf_path(self.project).read_text()
+        self.assertIn("acl localnet dst 10.0.0.0/8", conf)
+        self.assertIn("http_access deny localnet", conf)
+        self.assertIn("http_access allow all", conf)
+
+    def test_internet_only_rejects_domain_flags(self):
+        with self.assertRaises(helpers.SandboxError):
+            init_cmd.run(self.args(egress="internet-only", allow=["api.example.com"]))
+        with self.assertRaises(helpers.SandboxError):
+            init_cmd.run(self.args(egress="internet-only", deny=["bad.example.com"]))
+        self.assertFalse(helpers.compose_path(self.project).exists())
+
+    def test_default_git_mask(self):
+        self.assertEqual(init_cmd.run(self.args()), 0)
+        compose = helpers.compose_path(self.project).read_text()
+        self.assertIn("    tmpfs:", compose)
+        self.assertIn('/workspace/.git:size=64m,mode=0700', compose)
+
+    def test_no_mask_can_disable_default_git_mask(self):
+        self.assertEqual(init_cmd.run(self.args(no_mask=[".git"])), 0)
+        compose = helpers.compose_path(self.project).read_text()
+        self.assertNotIn("/workspace/.git", compose)
+
+    def test_mask_file_uses_empty_read_only_bind(self):
+        (self.project / ".env").write_text("SECRET=1\n")
+        self.assertEqual(init_cmd.run(self.args(mask=[".env"])), 0)
+        compose = helpers.compose_path(self.project).read_text()
+        self.assertIn(f'source: "{helpers.mask_empty_path(self.project)}"', compose)
+        self.assertIn('target: "/workspace/.env"', compose)
+        self.assertIn("read_only: true", compose)
+        self.assertTrue(helpers.mask_empty_path(self.project).is_file())
+
+    def test_mask_paths_must_stay_in_workspace(self):
+        for value in ("/etc/passwd", "../outside", "~/.ssh", "."):
+            with self.subTest(value=value):
+                with self.assertRaises(helpers.SandboxError):
+                    init_cmd.run(self.args(mask=[value]))
+        self.assertFalse(helpers.compose_path(self.project).exists())
+
+    def test_missing_mask_path_fails(self):
+        with self.assertRaises(helpers.SandboxError) as raised:
+            init_cmd.run(self.args(mask=[".missing"]))
+        self.assertIn("does not exist", str(raised.exception))
+        self.assertFalse(helpers.compose_path(self.project).exists())
+
+    def test_no_git_is_a_mask_alias(self):
+        self.assertEqual(init_cmd.run(self.args(no_git=True)), 0)
+        compose = helpers.compose_path(self.project).read_text()
+        self.assertIn('/workspace/.git:size=64m,mode=0700', compose)
+        values = helpers.read_env(helpers.env_path(self.project))
+        self.assertEqual(values["SANDBOX_MASKS"], '[".git"]')
+
+    def test_no_git_wins_over_no_mask(self):
+        self.assertEqual(init_cmd.run(self.args(no_git=True, no_mask=[".git"])), 0)
+        compose = helpers.compose_path(self.project).read_text()
+        self.assertIn('/workspace/.git:size=64m,mode=0700', compose)
+
+    def test_no_publish_omits_proxy_port_forward(self):
+        with mock.patch.object(helpers, "gateway_mode_supported", return_value=True):
+            self.assertEqual(
+                init_cmd.run(self.args(egress="internet-only", no_publish=True)),
+                0,
+            )
+        compose = helpers.compose_path(self.project).read_text()
+        self.assertIn("egress-proxy:", compose)
+        self.assertNotIn("port-forward:", compose)
+        self.assertNotIn("ports:", compose)
+        values = helpers.read_env(helpers.env_path(self.project))
+        self.assertEqual(values["SANDBOX_NO_PUBLISH"], "1")
+
+    def test_no_publish_direct_omits_ports(self):
+        self.assertEqual(init_cmd.run(self.args(no_publish=True)), 0)
+        compose = helpers.compose_path(self.project).read_text()
+        self.assertNotIn("ports:", compose)
 
 
 if __name__ == "__main__":

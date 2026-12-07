@@ -106,6 +106,30 @@ class RuntimeTests(unittest.TestCase):
             "runtime-key",
         )
 
+    def test_build_seeds_missing_config(self):
+        self.assertFalse((self.config / "opencode.jsonc").exists())
+        fake = mock.Mock(return_value=result(0))
+        with mock.patch("sandboxcode.runtime._run", fake), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(runtime.cmd_build(make_args(self.project)), 0)
+        self.assertTrue((self.config / "opencode.jsonc").is_file())
+        self.assertTrue((self.config / "cli.json").is_file())
+
+    def test_run_seeds_missing_config_without_overwriting(self):
+        # Existing user config must win; missing files are seeded.
+        (self.config / "opencode.jsonc").write_text('{"custom": true}\n')
+        self.assertFalse((self.config / "cli.json").exists())
+        fake = mock.Mock(return_value=result(0))
+        with mock.patch("sandboxcode.runtime._run", fake), \
+                mock.patch("sandboxcode.runtime.helpers.wait_for_health", return_value=(True, {})), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(runtime.cmd_run(make_args(self.project, run_mode="server")), 0)
+        self.assertEqual(
+            (self.config / "opencode.jsonc").read_text(),
+            '{"custom": true}\n',
+        )
+        self.assertTrue((self.config / "cli.json").is_file())
+
     def test_default_password_warning(self):
         values = helpers.read_env(helpers.env_path(self.project))
         values["OPENCODE_PASSWORD"] = constants.DEFAULT_PASSWORD
@@ -216,6 +240,44 @@ class RuntimeTests(unittest.TestCase):
                 runtime.cmd_run(make_args(self.project, detach=True))
         fake.assert_not_called()
 
+    def test_run_server_rejects_no_publish(self):
+        values = helpers.read_env(helpers.env_path(self.project))
+        values["SANDBOX_NO_PUBLISH"] = "1"
+        helpers.write_env(helpers.env_path(self.project), values)
+        fake = mock.Mock(return_value=result(0))
+        with mock.patch("sandboxcode.runtime._run", fake), \
+                contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(helpers.SandboxError) as raised:
+                runtime.cmd_run(make_args(self.project, run_mode="server"))
+        self.assertIn("no-publish", str(raised.exception))
+        fake.assert_not_called()
+
+    def test_run_tui_skips_host_health_when_no_publish(self):
+        values = helpers.read_env(helpers.env_path(self.project))
+        values["SANDBOX_NO_PUBLISH"] = "1"
+        helpers.write_env(helpers.env_path(self.project), values)
+        fake = mock.Mock(side_effect=[result(0), result(0), result(0)])
+        with mock.patch("sandboxcode.runtime._run", fake), \
+                mock.patch("sandboxcode.runtime._stdin_is_tty", return_value=True), \
+                mock.patch("sandboxcode.runtime._stdout_is_tty", return_value=True), \
+                mock.patch("sandboxcode.runtime.helpers.wait_for_health") as health, \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(runtime.cmd_run(make_args(self.project)), 0)
+        health.assert_not_called()
+        self.assertEqual(fake.call_args_list[0].args[:2], (self.project, "up"))
+
+    def test_status_no_publish_uses_container_health(self):
+        values = helpers.read_env(helpers.env_path(self.project))
+        values["SANDBOX_NO_PUBLISH"] = "1"
+        helpers.write_env(helpers.env_path(self.project), values)
+        fake = mock.Mock(return_value=result(0, stdout="NAME STATUS\n"))
+        stdout = io.StringIO()
+        with mock.patch("sandboxcode.runtime._run", fake), \
+                mock.patch("sandboxcode.runtime._container_health", return_value=(True, {})), \
+                contextlib.redirect_stdout(stdout):
+            self.assertEqual(runtime.cmd_status(make_args(self.project)), 0)
+        self.assertIn("Server:    TUI only", stdout.getvalue())
+
     def test_run_server_does_not_require_tty(self):
         fake = mock.Mock(return_value=result(0))
         with mock.patch("sandboxcode.runtime._run", fake), \
@@ -316,6 +378,7 @@ class RuntimeTests(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaises(helpers.SandboxError):
                 runtime.cmd_run(make_args(self.project, run_mode="server"))
+        self.assertEqual(fake.call_args.args, (self.project, "stop"))
 
     def test_run_detached_health_failure_raises(self):
         fake = mock.Mock(return_value=result(0))
@@ -395,6 +458,13 @@ class RuntimeTests(unittest.TestCase):
         self.assertFalse(helpers.allowlist_path(self.project).exists())
         self.assertFalse(helpers.squid_conf_path(self.project).exists())
         self.assertTrue(init_script.exists())
+
+    def test_clean_removes_empty_sandbox_dir(self):
+        fake = mock.Mock(return_value=result(0))
+        with mock.patch("sandboxcode.runtime._run", fake), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(runtime.cmd_clean(make_args(self.project)), 0)
+        self.assertFalse(helpers.sb_dir(self.project).exists())
 
     def test_clean_purge_data(self):
         marker = self.data / "session.db"

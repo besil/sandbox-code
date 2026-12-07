@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import json
 import os
 import pathlib
 import shutil
 import sys
 
-from . import compose, constants, helpers
+from . import compose, constants, helpers, masks, policy
 
 
 def _warn(message: str) -> None:
@@ -31,6 +32,9 @@ def _normalise_domains(domains: list[str] | None) -> list[str]:
     return result
 
 
+
+
+
 def _egress_update(args, workspace: pathlib.Path) -> int | None:
     """Handle `init --allow`/`--deny` on an existing project."""
     if not (args.allow or args.deny):
@@ -41,9 +45,7 @@ def _egress_update(args, workspace: pathlib.Path) -> int | None:
         raise helpers.SandboxError("--allow and --deny are mutually exclusive.")
 
     env_values = helpers.read_env(helpers.env_path(workspace))
-    mode = env_values.get("SANDBOX_EGRESS_MODE")
-    if mode not in ("direct", "allowlist", "denylist"):
-        mode = "allowlist" if env_values.get("SANDBOX_ISOLATED") == "1" else "direct"
+    mode = policy.mode_from_env(env_values)
 
     if args.allow:
         if mode != "allowlist":
@@ -82,20 +84,25 @@ def _resolve_settings(args, workspace: pathlib.Path, existing_compose: bool,
 
     egress_mode = args.egress
     if egress_mode is None:
-        egress_mode = existing_env.get("SANDBOX_EGRESS_MODE") or (
-            "allowlist" if existing_env.get("SANDBOX_ISOLATED") == "1" else "direct"
-        )
-    if egress_mode not in ("direct", "allowlist", "denylist"):
+        egress_mode = policy.mode_from_env(existing_env)
+    if egress_mode not in constants.EGRESS_MODES:
         raise helpers.SandboxError(f"Invalid egress mode: {egress_mode}")
 
     if args.allow and egress_mode != "allowlist":
-        raise helpers.SandboxError("--allow is only valid with --egress allowlist.")
+        raise helpers.SandboxError(
+            "--allow is only valid with --egress allowlist."
+        )
     if args.deny and egress_mode != "denylist":
         raise helpers.SandboxError("--deny is only valid with --egress denylist.")
     if egress_mode == "direct" and (args.allow or args.deny):
         raise helpers.SandboxError("--egress direct cannot be combined with --allow or --deny.")
+    if egress_mode == "internet-only" and (args.allow or args.deny):
+        raise helpers.SandboxError(
+            "--egress internet-only does not use --allow or --deny."
+        )
 
-    proxy = egress_mode in ("allowlist", "denylist")
+    proxy = policy.is_proxy_mode(egress_mode)
+    no_publish = bool(getattr(args, "no_publish", False))
     hardened = bool(args.hardened)
 
     port = args.port
@@ -105,7 +112,9 @@ def _resolve_settings(args, workspace: pathlib.Path, existing_compose: bool,
         raise helpers.SandboxError(f"Invalid port: {port}")
 
     existing_port = int(existing_env.get("SANDBOX_PORT", 0) or 0)
-    if not existing_compose or (args.port is not None and args.port != existing_port):
+    if not no_publish and (
+        not existing_compose or (args.port is not None and args.port != existing_port)
+    ):
         helpers.assert_port_free(port)
 
     raw_bind = args.bind or existing_env.get("SANDBOX_BIND") or constants.DEFAULT_BIND
@@ -129,11 +138,21 @@ def _resolve_settings(args, workspace: pathlib.Path, existing_compose: bool,
         else:
             _warn(f"{constants.GH_DIR} does not exist; skipping the GitHub mount.")
 
-    gitdir: pathlib.Path | None = None
-    if args.no_git:
-        gitdir = helpers.ensure_gitmirror(workspace)
-        if gitdir is None:
-            _warn("git is not installed; using a temporary /workspace/.git instead.")
+    mask_paths = masks.normalise_mask_paths([
+        constants.DEFAULT_MASK,
+        *(getattr(args, "mask", None) or []),
+    ])
+    removed_masks = set(masks.normalise_mask_paths(getattr(args, "no_mask", None)))
+    mask_paths = [item for item in mask_paths if item not in removed_masks]
+    if args.no_git and constants.DEFAULT_MASK not in mask_paths:
+        # Compatibility alias: --no-git always hides .git, even with --no-mask.
+        mask_paths.append(constants.DEFAULT_MASK)
+    mask_entries = masks.mask_entries(workspace, mask_paths)
+    mask_empty_file = (
+        helpers.mask_empty_path(workspace)
+        if any(not mask.is_dir for mask in mask_entries)
+        else None
+    )
 
     gateway_mode = False
     if proxy:
@@ -165,8 +184,10 @@ def _resolve_settings(args, workspace: pathlib.Path, existing_compose: bool,
         "config_ro": bool(args.config_ro or hardened),
         "ssh_dir": ssh_dir,
         "gh_dir": gh_dir,
-        "gitdir": gitdir,
         "no_git": bool(args.no_git),
+        "masks": mask_entries,
+        "mask_empty_file": mask_empty_file,
+        "no_publish": no_publish,
         "gateway_mode": gateway_mode,
         "memory": memory,
         "cpus": cpus,
@@ -176,7 +197,6 @@ def _resolve_settings(args, workspace: pathlib.Path, existing_compose: bool,
         "openspec_version": args.openspec_version,
         "openspec": bool(args.openspec),
         "no_init": bool(args.no_init),
-        "init_template": bool(args.init_template),
         "allow": _normalise_domains(args.allow),
         "deny": _normalise_domains(args.deny),
     }
@@ -190,6 +210,11 @@ def _build_env(settings: dict, existing_env: dict[str, str]) -> dict[str, str]:
     values["SANDBOX_EGRESS_MODE"] = settings["egress_mode"]
     values["SANDBOX_HARDENED"] = "1" if settings["hardened"] else "0"
     values.pop("SANDBOX_ISOLATED", None)
+    values["SANDBOX_NO_PUBLISH"] = "1" if settings["no_publish"] else "0"
+    values["SANDBOX_MASKS"] = json.dumps(
+        [mask.path for mask in settings["masks"]],
+        separators=(",", ":"),
+    )
     values["SANDBOX_NO_INIT"] = "1" if settings["no_init"] else "0"
     values["SANDBOX_OPENSPEC"] = "1" if settings["openspec"] else "0"
     values["SANDBOX_DATA_DIR"] = str(settings["data_dir"])
@@ -236,6 +261,12 @@ def run(args) -> int:
             if domain not in domains:
                 domains.append(domain)
         helpers.write_egress_list(workspace, "denylist", domains)
+    elif settings["egress_mode"] == "internet-only":
+        helpers.write_squid_conf(workspace, [], "internet-only")
+
+    if settings["mask_empty_file"] is not None:
+        settings["mask_empty_file"].parent.mkdir(parents=True, exist_ok=True)
+        settings["mask_empty_file"].write_text("")
 
     compose_config = compose.ComposeConfig(
         workspace=workspace,
@@ -249,11 +280,12 @@ def run(args) -> int:
         config_ro=settings["config_ro"],
         ssh_dir=settings["ssh_dir"],
         gh_dir=settings["gh_dir"],
-        gitdir=settings["gitdir"],
-        no_git=settings["no_git"],
+        masks=settings["masks"],
+        mask_empty_file=settings["mask_empty_file"],
         egress_mode=settings["egress_mode"],
         bind=settings["bind"],
         port=settings["port"],
+        publish=not settings["no_publish"],
         memory=settings["memory"],
         cpus=settings["cpus"],
         pids_limit=settings["pids_limit"],
@@ -301,17 +333,20 @@ def run(args) -> int:
     _info(f"Environment:{helpers.env_path(workspace)}")
     _info(f"Global env: {helpers.global_env_path()}")
     _info(f"Entrypoint: {helpers.entrypoint_path(workspace)}")
-    _info(f"Server:     {helpers.primary_url(settings['bind'], settings['port'])}")
+    if settings["no_publish"]:
+        _info("Server:     TUI only (no published port)")
+    else:
+        _info(f"Server:     {helpers.primary_url(settings['bind'], settings['port'])}")
     _info(f"Password:   {settings['password']}")
     _info(f"Egress:     {settings['egress_mode']}")
     _info(f"Hardened:   {'yes' if settings['hardened'] else 'no'}")
     if settings["password"] == constants.DEFAULT_PASSWORD:
         _warn("Using the default password 'sandbox-code'. Change it with "
               "--password <secret> on the next init --force.")
-    if settings["bind"] == "0.0.0.0":
+    if settings["bind"] == "0.0.0.0" and not settings["no_publish"]:
         _warn("The server is published on all interfaces over plain HTTP. Use --bind 127.0.0.1 "
               "or a Tailscale address if the network is not trusted.")
-    if settings["egress_mode"] in ("allowlist", "denylist"):
+    if settings["egress_mode"] in constants.EGRESS_LIST_MODES:
         if domains:
             _info(
                 f"Egress list: {helpers.egress_list_path(workspace, settings['egress_mode'])} "
@@ -325,6 +360,8 @@ def run(args) -> int:
             _warn("The denylist is empty; all egress is allowed. Add blocked domains with "
                   f"'sandbox-code init --deny <domain>' or edit "
                   f"{helpers.egress_list_path(workspace, 'denylist')}.")
+    elif settings["egress_mode"] == "internet-only":
+        _info("Egress list: none (proxy denies private networks)")
     _info("Next: sandbox-code build   (optional)")
     _info("      sandbox-code run")
     return 0

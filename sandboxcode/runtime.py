@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import sys
 
-from . import constants, helpers
+from . import constants, helpers, policy
 
 
 def _require_initialized(workspace: pathlib.Path) -> None:
@@ -39,15 +39,29 @@ def _env(workspace: pathlib.Path) -> dict[str, str]:
     return helpers.read_env(helpers.env_path(workspace))
 
 
+def _seed_config(config_dir: pathlib.Path) -> None:
+    created = helpers.ensure_config_seeded(config_dir)
+    if created:
+        print(
+            "[INFO] Seeded missing OpenCode config: "
+            + ", ".join(str(path) for path in created)
+        )
+
+
 def _egress_mode(env: dict[str, str]) -> str:
-    mode = env.get("SANDBOX_EGRESS_MODE", "")
-    if mode in ("direct", "allowlist", "denylist"):
-        return mode
-    return "allowlist" if env.get("SANDBOX_ISOLATED") == "1" else "direct"
+    return policy.mode_from_env(env)
 
 
 def _is_proxy(env: dict[str, str]) -> bool:
-    return _egress_mode(env) in ("allowlist", "denylist")
+    return policy.is_proxy_mode(_egress_mode(env))
+
+
+def _is_list_mode(env: dict[str, str]) -> bool:
+    return policy.is_list_mode(_egress_mode(env))
+
+
+def _publish(env: dict[str, str]) -> bool:
+    return env.get("SANDBOX_NO_PUBLISH") != "1"
 
 
 def _egress_list(workspace: pathlib.Path, env: dict[str, str]) -> list[str]:
@@ -60,6 +74,13 @@ def _port(env: dict[str, str]) -> int:
 
 def _bind(env: dict[str, str]) -> str:
     return env.get("SANDBOX_BIND", constants.DEFAULT_BIND)
+
+
+def _stop_stack(workspace: pathlib.Path) -> bool:
+    try:
+        return _run(workspace, "stop").returncode == 0
+    except (KeyboardInterrupt, helpers.SandboxError):
+        return False
 
 
 def _warn_default_password(password: str) -> None:
@@ -92,11 +113,14 @@ def print_connection(
     print(f"Web UI:    {primary}")
     if _is_proxy(env):
         mode = _egress_mode(env)
-        domains = _egress_list(workspace, env)
-        print(
-            f"Egress:    {mode}, {helpers.egress_list_path(workspace, mode)} "
-            f"({len(domains)} domains)"
-        )
+        if _is_list_mode(env):
+            domains = _egress_list(workspace, env)
+            print(
+                f"Egress:    {mode}, {helpers.egress_list_path(workspace, mode)} "
+                f"({len(domains)} domains)"
+            )
+        else:
+            print(f"Egress:    {mode} (proxy denies private networks)")
     if follow:
         print("Logs:      streaming (Ctrl-C stops the server)")
     else:
@@ -139,11 +163,7 @@ def _run_cli_tui(workspace: pathlib.Path, env: dict[str, str]) -> int:
         print()
         code = 0
     finally:
-        stop_ok = False
-        try:
-            stop_ok = _run(workspace, "stop").returncode == 0
-        except (KeyboardInterrupt, helpers.SandboxError):
-            pass
+        stop_ok = _stop_stack(workspace)
         if stop_ok:
             print(
                 "[INFO] Stopped the sandbox. "
@@ -185,11 +205,14 @@ def cmd_build(args) -> int:
 
     env = _env(workspace)
     if _is_proxy(env):
-        result = _run(workspace, "pull", "egress-proxy", "port-forward")
+        pull_args = ["pull", "egress-proxy"]
+        if _publish(env):
+            pull_args.append("port-forward")
+        result = _run(workspace, *pull_args)
         if result.returncode != 0:
             raise helpers.SandboxError("Pulling the egress proxy images failed.")
 
-    helpers.ensure_config_seeded(pathlib.Path(env.get("SANDBOX_CONFIG_DIR", constants.CONFIG_DIR)))
+    _seed_config(pathlib.Path(env.get("SANDBOX_CONFIG_DIR", constants.CONFIG_DIR)))
     pathlib.Path(env.get("SANDBOX_DATA_DIR", helpers.data_dir(workspace))).mkdir(
         parents=True, exist_ok=True,
     )
@@ -213,9 +236,12 @@ def cmd_run(args) -> int:
             file=sys.stderr,
         )
     env = _env(workspace)
+    _seed_config(pathlib.Path(env.get("SANDBOX_CONFIG_DIR", constants.CONFIG_DIR)))
     if not env.get("OPENCODE_PASSWORD"):
         raise helpers.SandboxError("OPENCODE_PASSWORD is missing from .env; re-run init --force.")
-    if _is_proxy(env) and not helpers.read_egress_list(workspace, _egress_mode(env)):
+    if _is_proxy(env) and _is_list_mode(env) and not helpers.read_egress_list(
+        workspace, _egress_mode(env)
+    ):
         mode = _egress_mode(env)
         if mode == "allowlist":
             print(
@@ -235,6 +261,11 @@ def cmd_run(args) -> int:
         raise helpers.SandboxError(
             "'-d/--detach' is only valid with 'run server'."
         )
+    if server_mode and not _publish(env):
+        raise helpers.SandboxError(
+            "This project was initialized with --no-publish; 'run server' needs a "
+            "published port. Re-run init without --no-publish, or use 'run' for the TUI."
+        )
     if not server_mode and (not _stdin_is_tty() or not _stdout_is_tty()):
         raise helpers.SandboxError(
             "run attaches the OpenCode TUI and requires an interactive terminal "
@@ -246,23 +277,26 @@ def cmd_run(args) -> int:
         result = _run(workspace, "up", "-d", "--wait", "--remove-orphans")
         if result.returncode != 0:
             _show_logs(workspace)
+            _stop_stack(workspace)
             raise helpers.SandboxError(
                 "docker compose up did not become healthy. Check the logs above. "
                 "In proxy egress modes, confirm the required domains are permitted."
             )
 
-        ok, detail = helpers.wait_for_health(
-            helpers.health_host(_bind(env)),
-            _port(env),
-            env["OPENCODE_PASSWORD"],
-            timeout=getattr(args, "timeout", 300),
-        )
-        if not ok:
-            _show_logs(workspace)
-            raise helpers.SandboxError(
-                f"The server did not answer /api/info from the host: {detail}. "
-                "Check 'sandbox-code logs' and the egress policy."
+        if _publish(env):
+            ok, detail = helpers.wait_for_health(
+                helpers.health_host(_bind(env)),
+                _port(env),
+                env["OPENCODE_PASSWORD"],
+                timeout=getattr(args, "timeout", 300),
             )
+            if not ok:
+                _show_logs(workspace)
+                _stop_stack(workspace)
+                raise helpers.SandboxError(
+                    f"The server did not answer /api/info from the host: {detail}. "
+                    "The stack was stopped; check 'sandbox-code logs' and the egress policy."
+                )
 
         if not server_mode:
             return _run_cli_tui(workspace, env)
@@ -276,10 +310,7 @@ def cmd_run(args) -> int:
     except KeyboardInterrupt:
         print()
         print("[INFO] Stopping the stack...")
-        try:
-            _run(workspace, "stop")
-        except KeyboardInterrupt:
-            pass
+        _stop_stack(workspace)
         print("[INFO] Stopped the stack. Start it again with 'sandbox-code run server'.")
         return 0
 
@@ -316,6 +347,21 @@ def cmd_logs(args) -> int:
     return result.returncode
 
 
+def _container_health(workspace: pathlib.Path, env: dict[str, str]) -> tuple[bool, object]:
+    password = env.get("OPENCODE_PASSWORD", "")
+    result = _run(
+        workspace,
+        "exec", "-T", "opencode",
+        "curl", "-fsS", "-u", f"opencode:{password}",
+        "http://127.0.0.1:4096/api/info",
+        capture=True,
+    )
+    if result.returncode == 0:
+        return True, {}
+    detail = (result.stderr or result.stdout or "container is not healthy").strip()
+    return False, detail
+
+
 def cmd_status(args) -> int:
     workspace = helpers.project_root(args.workspace)
     _require_initialized(workspace)
@@ -330,26 +376,35 @@ def cmd_status(args) -> int:
     port = _port(env)
     password = env.get("OPENCODE_PASSWORD", "")
     _warn_default_password(password)
-    ok, detail = helpers.health_check(helpers.health_host(bind), port, password)
+    if _publish(env):
+        ok, detail = helpers.health_check(helpers.health_host(bind), port, password)
+    else:
+        ok, detail = _container_health(workspace, env)
 
     print()
     print(f"Workspace: {workspace}")
     print(f"Health:    {'healthy' if ok else 'unhealthy'}")
     if not ok:
         print(f"Detail:    {detail}")
-    urls = helpers.connection_urls(bind, port)
-    print(f"Server:    {helpers.primary_url(bind, port)}")
-    for url in urls[1:]:
-        print(f"           {url}")
+    if _publish(env):
+        urls = helpers.connection_urls(bind, port)
+        print(f"Server:    {helpers.primary_url(bind, port)}")
+        for url in urls[1:]:
+            print(f"           {url}")
+    else:
+        print("Server:    TUI only (no published port)")
     print(f"Password:  {password}")
     print(f"Data:      {env.get('SANDBOX_DATA_DIR', helpers.data_dir(workspace))}")
     if _is_proxy(env):
         mode = _egress_mode(env)
-        domains = _egress_list(workspace, env)
-        print(
-            f"Egress:    {mode}, {helpers.egress_list_path(workspace, mode)} "
-            f"({len(domains)} domains)"
-        )
+        if _is_list_mode(env):
+            domains = _egress_list(workspace, env)
+            print(
+                f"Egress:    {mode}, {helpers.egress_list_path(workspace, mode)} "
+                f"({len(domains)} domains)"
+            )
+        else:
+            print(f"Egress:    {mode} (proxy denies private networks)")
     return 0 if ok else 1
 
 
@@ -365,10 +420,12 @@ def cmd_features(args) -> int:
     line("Container:", features["container"])
     line("Image:", features["image"])
     line("Bind:", f"{features['bind']}:{features['port']}")
+    line("Publish:", "enabled" if features["publish"] else "disabled")
     print()
     line("SSH:", "enabled" if features["ssh"] else "disabled")
     line("GitHub:", "enabled" if features["github"] else "disabled")
     line("No-git:", "enabled" if features["no_git"] else "disabled")
+    line("Masks:", ", ".join(features["masks"]) or "none")
     line("Hardened:", "enabled" if features["hardened"] else "disabled")
     line("Egress:", features["egress_mode"])
     if features["init_script"]:
@@ -376,11 +433,13 @@ def cmd_features(args) -> int:
     else:
         line("Init:", "disabled")
     line("OpenSpec:", "enabled" if features["openspec"] else "disabled")
-    if features["egress_mode"] in ("allowlist", "denylist"):
+    if features["egress_mode"] in constants.EGRESS_LIST_MODES:
         line(
             "Egress list:",
             f"{features['egress_list_count']} domains ({features['egress_list_path']})",
         )
+    elif features["egress_mode"] == "internet-only":
+        line("Egress list:", "none (internet-only, LAN blocked)")
     else:
         line("Egress list:", "none (direct)")
     print()
@@ -410,6 +469,16 @@ def cmd_clean(args) -> int:
         if path.exists():
             path.unlink()
             print(f"[INFO] Removed {path}")
+
+    mask_dir = helpers.sb_dir(workspace) / "masks"
+    if mask_dir.exists():
+        shutil.rmtree(mask_dir, ignore_errors=True)
+        print(f"[INFO] Removed {mask_dir}")
+
+    sandbox_dir = helpers.sb_dir(workspace)
+    if sandbox_dir.exists() and not any(sandbox_dir.iterdir()):
+        sandbox_dir.rmdir()
+        print(f"[INFO] Removed empty {sandbox_dir}")
 
     # sandbox-init.sh is intentionally left in place as user-authored input.
     if getattr(args, "purge_data", False):

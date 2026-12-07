@@ -30,7 +30,7 @@ The CLI SHALL provide `init`, `build`, `run`, `stop`, `logs`, `status`, `feature
 - **THEN** the CLI rejects the command as an unknown argument and exits non-zero before starting the stack
 
 ### Requirement: Features inspection
-`sandbox-code features` SHALL print the enabled project options without starting or stopping the stack. It SHALL report SSH, GitHub, no-git, hardening, egress mode, init-script state, OpenSpec, bind/port, image, data/config paths, and the active egress list count when a proxy mode is used. It MUST require an initialized project.
+`sandbox-code features` SHALL print the enabled project options without starting or stopping the stack. It SHALL report SSH, GitHub, no-git, masks, hardening, egress mode, publish state, init-script state, OpenSpec, bind/port, image, data/config paths, and the active egress list count when a list mode is used. It MUST require an initialized project.
 
 #### Scenario: Default project
 - **WHEN** the user runs `sandbox-code features` in an initialized project
@@ -91,11 +91,11 @@ The CLI SHALL provide `init`, `build`, `run`, `stop`, `logs`, `status`, `feature
 
 #### Scenario: Health failure
 - **WHEN** the stack does not become healthy within the configured timeout
-- **THEN** the CLI prints recent logs and a remediation hint, and exits non-zero without attaching the TUI
+- **THEN** the CLI prints recent logs, stops the Compose services, and exits non-zero without attaching the TUI
 
 #### Scenario: Detached health failure
 - **WHEN** the stack does not become healthy within the configured timeout and `run server -d` was used
-- **THEN** the CLI prints the same diagnostic and exits non-zero without following logs
+- **THEN** the CLI prints the same diagnostic, stops the services, and exits non-zero without following logs
 
 #### Scenario: Foreground mode
 - **WHEN** the user runs `sandbox-code run --foreground` or `sandbox-code run -f`
@@ -135,6 +135,10 @@ The CLI SHALL provide `init`, `build`, `run`, `stop`, `logs`, `status`, `feature
 - **WHEN** the user runs `sandbox-code clean`
 - **THEN** generated Compose, environment, and entrypoint files are removed and `sandbox-init.sh` is kept
 
+#### Scenario: Clean empty directory
+- **WHEN** `clean` finishes and no user files remain in `.sandbox-code`
+- **THEN** the empty `.sandbox-code` directory is removed
+
 ### Requirement: Status and logs
 `sandbox-code status` SHALL report service state, health, server URL, password, and allowlist size when isolation is enabled. `sandbox-code logs` SHALL stream logs and support a service selector.
 
@@ -169,15 +173,31 @@ The CLI SHALL write diagnostic errors to stderr and return a non-zero exit code 
 - **THEN** it writes a start message and does not print the server URL, password, client example, or web UI URL
 
 ### Requirement: Egress CLI options
-`init` SHALL expose `--egress direct|allowlist|denylist`, `--allow DOMAIN`, `--deny DOMAIN`, and `--hardened`. `--allow` and `--deny` SHALL be mutually exclusive and mode-specific. `--egress direct` MUST reject list flags. `init` SHALL NOT expose `--isolated`.
+`init` SHALL expose `--egress direct|allowlist|denylist|internet-only`,
+`--allow DOMAIN`, `--deny DOMAIN`, `--mask PATH`, `--no-mask PATH`,
+`--no-publish`, and `--hardened`. `--allow` and `--deny` SHALL be mutually
+exclusive and mode-specific. `--egress direct` and `--egress internet-only` MUST
+reject list flags. `init` SHALL NOT expose `--isolated`.
 
 #### Scenario: Egress mode selection
 - **WHEN** the user passes `--egress denylist`
 - **THEN** the project is configured for denylist egress
 
+#### Scenario: Internet-only selection
+- **WHEN** the user passes `--egress internet-only`
+- **THEN** the project uses the proxy with private-network ACLs and no domain list
+
 #### Scenario: Invalid list flag
 - **WHEN** the user passes `--allow` with denylist mode
 - **THEN** `init` rejects the command before writing files
+
+#### Scenario: Masking
+- **WHEN** the user passes `--mask PATH` or `--no-mask PATH`
+- **THEN** the generated stack masks or unmasks that workspace-relative path
+
+#### Scenario: TUI-only
+- **WHEN** the user passes `--no-publish`
+- **THEN** the generated stack omits the host port and port-forwarder
 
 #### Scenario: Deprecated isolated flag
 - **WHEN** the user passes `--isolated`
@@ -190,7 +210,7 @@ global file and remove them from the project file.
 
 #### Scenario: Init seeds global env
 - **WHEN** the user runs `init` with provider keys in the host environment
-- **THEN** `~/.config/sandbox-code/opencode.env` contains those keys
+- **THEN** `~/.sandbox-code/config/opencode.env` contains those keys
 
 #### Scenario: Run refreshes global env
 - **WHEN** the host environment contains a new key value

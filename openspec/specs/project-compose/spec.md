@@ -7,7 +7,7 @@ Defines the per-project Compose stack, generated files, mounts, environment, and
 ## Requirements
 
 ### Requirement: Generated file set
-`sandbox-code init` SHALL create `.sandbox-code/docker-compose.yml`, `.sandbox-code/.env` with mode 0600, `.sandbox-code/entrypoint.sh`, and `.sandbox-code/sandbox-init.sh`. The init script SHALL be copied from the repository template unless `--no-init` is supplied; an existing script MUST NOT be overwritten. `--init-template` SHALL be accepted as a compatibility flag. Proxy egress modes SHALL also create `.sandbox-code/squid.conf` and the active list file, plus `SANDBOX_EGRESS_MODE` in `.env`.
+`sandbox-code init` SHALL create `.sandbox-code/docker-compose.yml`, `.sandbox-code/.env` with mode 0600, `.sandbox-code/entrypoint.sh`, and `.sandbox-code/sandbox-init.sh`. The init script SHALL be copied from the repository template unless `--no-init` is supplied; an existing script MUST NOT be overwritten. Proxy egress modes SHALL also create `.sandbox-code/squid.conf`; list modes also create the active list file, plus `SANDBOX_EGRESS_MODE` in `.env`. File masks SHALL create `.sandbox-code/masks/empty`.
 
 #### Scenario: First initialization
 - **WHEN** the user runs `sandbox-code init` in a project without `.sandbox-code/`
@@ -21,10 +21,6 @@ Defines the per-project Compose stack, generated files, mounts, environment, and
 - **WHEN** `.sandbox-code/sandbox-init.sh` already exists
 - **THEN** `init` preserves its contents
 
-#### Scenario: Compatibility flag
-- **WHEN** the user passes `--init-template`
-- **THEN** `init` accepts the flag and creates the template when it is absent
-
 #### Scenario: Isolated egress files
 - **WHEN** the user passes `--isolated`
 - **THEN** `init` rejects the unknown flag before creating any files
@@ -37,9 +33,21 @@ Defines the per-project Compose stack, generated files, mounts, environment, and
 - **WHEN** the user initializes with `--egress denylist`
 - **THEN** `.sandbox-code/denylist.txt` and `.sandbox-code/squid.conf` are created
 
+#### Scenario: Internet-only egress files
+- **WHEN** the user initializes with `--egress internet-only`
+- **THEN** `.sandbox-code/squid.conf` is created with private-network ACLs and no list file
+
 #### Scenario: Direct egress
 - **WHEN** the user initializes with `--egress direct`
 - **THEN** no egress list or Squid configuration is created
+
+#### Scenario: Default Git mask
+- **WHEN** the user initializes a project without mask flags
+- **THEN** `.git` is masked with a tmpfs
+
+#### Scenario: File mask
+- **WHEN** the user passes `--mask .env` and `.env` exists
+- **THEN** `.sandbox-code/masks/empty` is bound read-only over `/workspace/.env`
 
 ### Requirement: Compose project identity
 The generated Compose file SHALL set a project `name` and a `container_name` derived from the project folder, and SHALL use a per-project OpenCode data directory so multiple projects can run concurrently.
@@ -86,18 +94,22 @@ The generated entrypoint SHALL run any configured init steps and then `opencode 
 - **THEN** the health check succeeds with HTTP Basic authentication
 
 ### Requirement: Default network stack
-With `--egress direct`, the generated stack SHALL contain a single service on the default bridge network and publish `${SANDBOX_BIND}:${SANDBOX_PORT}:4096`. With `--egress allowlist` or `--egress denylist`, it SHALL contain the proxy stack instead. The default bind address SHALL be `0.0.0.0` and the default port SHALL be `4096`.
+With `--egress direct`, the generated stack SHALL contain a single service on the default bridge network and publish `${SANDBOX_BIND}:${SANDBOX_PORT}:4096`. With `--egress allowlist`, `--egress denylist`, or `--egress internet-only`, it SHALL contain the proxy stack instead. `--no-publish` SHALL omit the host port and port-forward service. The default bind address SHALL be `0.0.0.0` and the default port SHALL be `4096`.
 
 #### Scenario: Default exposure
 - **WHEN** the project is initialized without `--bind`, `--port`, or a proxy egress mode
 - **THEN** the Compose file publishes `0.0.0.0:4096:4096`
 
 #### Scenario: Proxy egress
-- **WHEN** the project is initialized with `--egress allowlist` or `--egress denylist`
+- **WHEN** the project is initialized with `--egress allowlist`, `--egress denylist`, or `--egress internet-only`
 - **THEN** the Compose file contains the proxy stack and no direct port on `opencode`
 
+#### Scenario: TUI-only
+- **WHEN** the project is initialized with `--no-publish`
+- **THEN** the Compose file omits the host port and port-forward service
+
 ### Requirement: Init options
-`init` SHALL support `--ssh`, `--github`, `--egress`, `--port`, `--bind`, `--password`, `--openspec`, `--no-git`, `--no-init`, `--init-template`, `--memory`, `--cpus`, `--pids-limit`, `--allow`, `--deny`, `--hardened`, `--config-ro`, `--data-dir`, `--config-dir`, `--image`, `--opencode-version`, `--openspec-version`, and `--force`. It SHALL NOT support `--isolated`. Unknown or conflicting combinations MUST fail before writing files.
+`init` SHALL support `--ssh`, `--github`, `--egress`, `--port`, `--bind`, `--password`, `--openspec`, `--no-git`, `--mask`, `--no-mask`, `--no-publish`, `--no-init`, `--memory`, `--cpus`, `--pids-limit`, `--allow`, `--deny`, `--hardened`, `--config-ro`, `--data-dir`, `--config-dir`, `--image`, `--opencode-version`, `--openspec-version`, and `--force`. It SHALL NOT support `--isolated` or `--init-template`. Unknown or conflicting combinations MUST fail before writing files.
 
 #### Scenario: Isolated conflict
 - **WHEN** the user passes `--isolated` with any other init flags
@@ -149,12 +161,32 @@ With `--egress direct`, the generated stack SHALL contain a single service on th
 - **WHEN** `init` finishes
 - **THEN** `.sandbox-code/.env` contains no known provider API key variable
 
-### Requirement: Config seeding
-`init` SHALL seed the shared OpenCode config from the repository defaults only when the target files do not already exist. It MUST NOT overwrite user edits.
+### Requirement: Config source and seeding
+The repository `config/` directory SHALL be a seed source only. The runtime
+source of truth SHALL be the host config directory
+(`~/.sandbox-code/opencode/config/` by default, or the path supplied with
+`--config-dir`). The image SHALL NOT copy OpenCode config. `init`, `build`, and
+`run` SHALL seed missing files from the repository defaults and MUST NOT
+overwrite existing files. The config SHALL be shared by default; `--config-dir`
+SHALL allow a per-project override. The mount SHALL be read-write by default and
+read-only with `--config-ro` or `--hardened`. API keys and auth state MUST NOT be
+part of the versioned config.
+
+#### Scenario: Missing config on run
+- **WHEN** a required config file is missing and `run` starts
+- **THEN** the file is seeded from the repository defaults
 
 #### Scenario: Existing config
 - **WHEN** the shared config already contains `opencode.jsonc`
-- **THEN** `init` leaves it unchanged
+- **THEN** `init`, `build`, and `run` leave it unchanged
+
+#### Scenario: Per-project config
+- **WHEN** the project is initialized with `--config-dir PATH`
+- **THEN** that path is the runtime source of truth for the project
+
+#### Scenario: Image has no config
+- **WHEN** the image is built
+- **THEN** it does not contain an OpenCode config directory payload
 
 ### Requirement: Init script execution
 The entrypoint SHALL run `.sandbox-code/sandbox-init.sh` as root when it exists and the content hash differs from the stored marker. `--no-init` SHALL skip it entirely. A failed init script MUST prevent the server from starting.
@@ -186,7 +218,7 @@ The generated Compose file SHALL be runnable directly with `docker compose -f .s
 - **THEN** the same project root is mounted at `/workspace`
 
 ### Requirement: Egress init options
-`init` SHALL support `--egress direct|allowlist|denylist`, `--allow DOMAIN`, `--deny DOMAIN`, and `--hardened`. `--allow` SHALL be valid only with allowlist mode; `--deny` only with denylist mode. `--egress direct` MUST reject both list flags. `--isolated` SHALL be rejected as an unknown argument.
+`init` SHALL support `--egress direct|allowlist|denylist|internet-only`, `--allow DOMAIN`, `--deny DOMAIN`, `--mask PATH`, `--no-mask PATH`, `--no-publish`, and `--hardened`. `--allow` SHALL be valid only with allowlist mode; `--deny` only with denylist mode. `--egress direct` and `--egress internet-only` MUST reject both list flags. `.git` SHALL be masked by default; `--no-mask .git` SHALL remove it. `--isolated` SHALL be rejected as an unknown argument.
 
 #### Scenario: Allowlist initialization
 - **WHEN** the user passes `--egress allowlist --allow api.example.com`
@@ -210,7 +242,7 @@ absolute global env path on the `opencode` service, with the global file last.
 
 #### Scenario: Global env included
 - **WHEN** the Compose file is generated
-- **THEN** the `opencode` service has `.env` followed by `~/.config/sandbox-code/opencode.env`
+- **THEN** the `opencode` service has `.env` followed by `~/.sandbox-code/config/opencode.env`
 
 #### Scenario: Existing project regenerated
 - **WHEN** an existing project is initialized with `--force`

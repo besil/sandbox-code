@@ -7,15 +7,19 @@ Defines the sandbox egress policy modes and the allowlist/denylist behavior enfo
 ## Requirements
 
 ### Requirement: Egress modes
-`init` SHALL support `--egress direct`, `--egress allowlist`, and `--egress denylist`. `direct` SHALL use the bridge network without a proxy. `allowlist` and `denylist` SHALL generate the internal network, Squid egress proxy, and port-forwarder. The default mode SHALL be `direct`.
+`init` SHALL support `--egress direct`, `--egress allowlist`, `--egress denylist`, and `--egress internet-only`. `direct` SHALL use the bridge network without a proxy. `allowlist`, `denylist`, and `internet-only` SHALL generate the internal network, Squid egress proxy, and (unless `--no-publish`) the port-forwarder. The default mode SHALL be `direct`.
 
 #### Scenario: Direct mode
 - **WHEN** `init` runs without `--egress`
 - **THEN** no proxy services are generated and the bridge/publication model is used
 
 #### Scenario: Proxy mode
-- **WHEN** the user passes `--egress allowlist` or `--egress denylist`
-- **THEN** the stack contains `egress-proxy` and `port-forward` and `opencode` has no direct egress
+- **WHEN** the user passes `--egress allowlist`, `--egress denylist`, or `--egress internet-only`
+- **THEN** the stack contains `egress-proxy` and `opencode` has no direct egress
+
+#### Scenario: TUI-only proxy mode
+- **WHEN** the user passes `--no-publish` with a proxy mode
+- **THEN** `port-forward` is omitted and the in-container TUI uses loopback
 
 ### Requirement: Allowlist semantics
 In allowlist mode, the proxy SHALL allow only domains in `.sandbox-code/allowlist.txt` and MUST deny all other requests. An empty allowlist SHALL block all egress.
@@ -47,8 +51,31 @@ In denylist mode, the proxy SHALL deny domains in `.sandbox-code/denylist.txt` a
 - **WHEN** denylist mode starts with no domains
 - **THEN** all egress is allowed and `init`/`run` warn
 
+### Requirement: Internet-only semantics
+In `internet-only` mode, the proxy SHALL allow public HTTP/HTTPS and MUST deny
+private, link-local, loopback, CGNAT/Tailscale, multicast and reserved networks
+via ACLs. It SHALL NOT use a domain list. `--allow` and `--deny` SHALL be
+rejected in this mode.
+
+#### Scenario: Public destination
+- **WHEN** the agent requests a public HTTP/HTTPS destination
+- **THEN** the proxy forwards the request
+
+#### Scenario: Private destination
+- **WHEN** the agent requests `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, or `100.64.0.0/10`
+- **THEN** the proxy denies the request
+
+#### Scenario: IPv6 private destination
+- **WHEN** the agent requests an IPv6 ULA, link-local, or loopback destination
+- **THEN** the proxy denies the request
+
 ### Requirement: List flags and files
-`--allow` SHALL be valid only with allowlist mode; `--deny` SHALL be valid only with denylist mode. The mode SHALL be stored as `SANDBOX_EGRESS_MODE`, and the active list SHALL be project-local. `init --allow` or `--deny` on an existing matching project SHALL update only the active list. Changing mode SHALL require `--force`.
+`--allow` SHALL be valid only with allowlist mode; `--deny` SHALL be valid only
+with denylist mode. `--allow` and `--deny` MUST be rejected with `direct` or
+`internet-only`. The mode SHALL be stored as `SANDBOX_EGRESS_MODE`, and the
+active list SHALL be project-local. `init --allow` or `--deny` on an existing
+matching project SHALL update only the active list. Changing mode SHALL require
+`--force`.
 
 #### Scenario: Allowlist flags
 - **WHEN** the user passes `--egress allowlist --allow api.example.com`
@@ -89,7 +116,7 @@ The generated Squid configuration SHALL enforce the selected mode. Allowlist mod
 - **THEN** `features` prints `Egress: direct` and no active proxy list
 
 ### Requirement: Profile compatibility
-`--hardened` SHALL set read-only config, resource limits, no SSH/GitHub mounts, and isolated gateway mode. `--hardened` MUST reject `--ssh` and `--github`. `--isolated` SHALL NOT be accepted as a flag.
+`--hardened` SHALL set read-only config, default resource limits, and no SSH/GitHub mounts. When a proxy mode is active, it SHALL use isolated gateway mode where Docker supports it; in `direct` mode it does not enable a proxy stack. `--hardened` MUST reject `--ssh` and `--github`. `--isolated` SHALL NOT be accepted as a flag.
 
 #### Scenario: Deprecated alias
 - **WHEN** the user passes `--isolated`

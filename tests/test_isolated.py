@@ -49,6 +49,15 @@ class IsolatedComposeTests(unittest.TestCase):
         self.assertNotIn("gateway_mode_ipv4", text)
         self.assertIn("internal: true", text)
 
+    def test_no_publish_omits_port_forward(self):
+        text = compose.render_compose(self.config(
+            egress_mode="internet-only",
+            publish=False,
+        ))
+        self.assertIn("egress-proxy:", text)
+        self.assertNotIn("port-forward:", text)
+        self.assertNotIn("ports:", text)
+
     def test_entrypoint_proxy_configuration(self):
         script = compose.render_entrypoint(
             self.workspace, True, "initkey", "opsspec",
@@ -123,6 +132,17 @@ class SquidConfigTests(unittest.TestCase):
         self.assertEqual(helpers.allowlist_path(workspace).parent, helpers.sb_dir(workspace))
         self.assertTrue(helpers.squid_conf_path(workspace).is_file())
         self.assertIn("api.example.com", helpers.squid_conf_path(workspace).read_text())
+
+    def test_internet_only_denies_private_networks(self):
+        conf = helpers.render_squid_conf([], "internet-only")
+        self.assertIn("acl localnet dst 10.0.0.0/8", conf)
+        self.assertIn("acl localnet dst 192.168.0.0/16", conf)
+        self.assertIn("acl localnet6 dst fc00::/7", conf)
+        self.assertIn("http_access deny localnet", conf)
+        self.assertIn("http_access deny localnet6", conf)
+        self.assertIn("http_access allow all", conf)
+        self.assertNotIn("acl allowed", conf)
+        self.assertNotIn("acl blocked", conf)
 
 
 if __name__ == "__main__":

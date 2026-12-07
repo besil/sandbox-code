@@ -22,10 +22,9 @@ sandboxcode/              # implementation (stdlib only)
   helpers.py              # paths, env files, ports, Docker, health, allowlist
   constants.py            # paths, defaults, API key names
 tests/                    # unittest suites (helpers, init, isolated, runtime)
-config/                   # seeded OpenCode config + egress templates
+config/                   # seed OpenCode config + egress templates
   opencode.jsonc          # models, OpenSpec plugin, unsupervised permissions
   cli.json
-  firewall/               # legacy Linux firewall config (not used by runtime)
 templates/
   sandbox-init.sh         # project init template, copied by `init` by default
 openspec/                 # OpenSpec specs and changes
@@ -68,8 +67,8 @@ sandbox-code -> sandbox-code.py -> sandboxcode.cli
 | `run server` | Start, wait for health, print details, follow logs; `-d`/`--detach` returns after startup; `--timeout` |
 | `stop` | `docker compose stop`; `--down` removes containers |
 | `logs` | `-f`, `--tail`, `--service` |
-| `status` | Compose state, `/api/info` health, URL, password, egress list size |
-| `features` | Enabled project features: SSH, GitHub, no-git, hardening, egress mode, init script, OpenSpec, egress list |
+| `status` | Compose state, health, URL or TUI-only mode, password, egress list size |
+| `features` | Enabled project features: SSH, GitHub, no-git, hardening, egress mode, publish, init script, OpenSpec, egress list |
 | `clean` | Remove stack + generated files; keeps `sandbox-init.sh`; `--purge-data` |
 | `reset` | Remove `~/.sandbox-code`; requires `--yes` in non-interactive use |
 | `version` | Runs `opencode --version` and `openspec --version` in the image |
@@ -88,6 +87,7 @@ No subcommand means `run`, which attaches the TUI. There is deliberately no
   allowlist.txt        # allowlist mode domains
   denylist.txt         # denylist mode domains
   squid.conf           # generated Squid config for the active proxy mode
+  masks/empty          # empty file used for file masks
 ```
 
 Host state:
@@ -95,9 +95,9 @@ Host state:
 ```
 ~/.sandbox-code/
   config/opencode.env              # global API keys (0600)
-  opencode/config/                 # shared OpenCode config, seeded once
+  opencode/config/                 # shared OpenCode config (runtime source)
   opencode/data/projects/<hash>/   # per-project sessions/credentials/markers
-  gitmirror/                       # disposable --no-git repos
+  gitmirror/                       # legacy --no-git mirrors (not created now)
 ```
 
 ## Default vs proxy networking
@@ -106,17 +106,19 @@ Default (`--egress direct`): one service on the bridge network, published as
 `${SANDBOX_BIND}:${SANDBOX_PORT}:4096`; bind defaults to `0.0.0.0`, port 4096.
 The CLI warns about plain HTTP and LAN exposure.
 
-`--egress allowlist` or `--egress denylist`: three services.
+`--egress allowlist`, `--egress denylist`, or `--egress internet-only`: proxy
+stack.
 
 - `opencode` on an `internal: true` network, no published ports.
 - `egress-proxy` (`ubuntu/squid`) dual-homed; the only outbound path.
   `.sandbox-code/allowlist.txt` or `.sandbox-code/denylist.txt` holds the
   active list, and `init --allow`/`--deny` adds entries. Allowlist mode is
   **empty by default** and blocks all egress until populated; denylist mode is
-  empty by default and allows all egress. `.sandbox-code` is mounted read-only
-  in the container, so the agent can read but not edit the list.
+  empty by default and allows all egress. `internet-only` uses private-network
+  ACLs and no list. `.sandbox-code` is mounted read-only in the container, so
+  the agent can read but not edit the list.
 - `port-forward` (`alpine/socat`) dual-homed; publishes the host port and
-  forwards to `opencode:4096`.
+  forwards to `opencode:4096`. It is omitted with `--no-publish`.
 - `gateway_mode_ipv4: isolated` is used on Docker 29+; otherwise `init` warns
   and falls back to `internal: true`.
 - `--hardened` implies read-only config and default resource limits (8g / 4
@@ -129,7 +131,8 @@ proxy and forwarder are required.
 ## Image
 
 - `Dockerfile` takes `OPENCODE_VERSION` and `OPENSPEC_VERSION` build args and
-  installs both CLIs globally.
+  installs both CLIs globally. It does not copy OpenCode config; the host config
+  directory is mounted and seeded by `init`, `build`, or `run`.
 - There is no runtime OpenSpec npm install. `init --openspec` only adds a
   one-time `openspec init --tools opencode --scope project --no-animation`.
 - `config/opencode.jsonc` allows `*.env`/`*.env.*` reads and denies `question`
@@ -173,6 +176,9 @@ proxy and forwarder are required.
   `init --allow` adds the provider domain. Warnings appear in `init` and `run`.
 - **Denylist weakness:** denylist mode blocks only listed domains; everything
   else remains reachable. Document it as a policy filter, not isolation.
+- **Internet-only:** `--egress internet-only` allows public HTTP/HTTPS and
+  denies private/reserved networks via Squid ACLs; it does not use a domain
+  list. DNS is still not filtered.
 - **Global API keys:** provider keys live in
   `~/.sandbox-code/config/opencode.env` (0600), not in project `.env`.
   `init` seeds it; `run` refreshes keys present in the host environment and
@@ -189,14 +195,26 @@ proxy and forwarder are required.
   keeps `sandbox-init.sh` and (unless `--purge-data`) the project data.
 - **Init template:** `init` copies `templates/sandbox-init.sh` to
   `.sandbox-code/sandbox-init.sh` by default. The template is fully commented.
-  `--no-init` suppresses creation/execution; an existing script is preserved;
-  `--init-template` is a compatibility alias.
-- **Config seeding:** `~/.sandbox-code/opencode/config/` is copied once.
-  Existing users do not receive new permission rules automatically.
+  `--no-init` suppresses creation/execution; an existing script is preserved.
+- **Config seeding:** repository `config/` is a seed source only. The runtime
+  source of truth is `~/.sandbox-code/opencode/config/` (or `--config-dir`).
+  `init`, `build`, and `run` seed missing files and never overwrite existing
+  ones. The image does not copy OpenCode config. The config is shared by default;
+  use `--config-dir` for per-project isolation.
+- **Default mask:** new projects mask `.git` with `tmpfs`. Use `--no-mask .git`
+  to expose the real repository; `--no-git` is a compatibility alias for
+  `--mask .git`.
+- **TUI-only:** `--no-publish` omits `port-forward` and `ports`; `run` works,
+  `run server` is rejected. `status` checks health through `docker compose exec`.
+- **Startup failure:** `run` prints recent logs and stops the stack after an
+  `up --wait` or host health failure.
+- **`--force` reset:** password, port, bind, and egress mode are preserved;
+  mask/publish flags, config/data paths, image, versions, and resource limits
+  reset unless repeated.
 - **Ports:** `init` rejects a port already in use. Two projects need distinct
   ports.
-- **No host firewall:** the legacy nft/iptables scripts are not part of the
-  runtime. Isolation is the internal network + Squid, not a host firewall.
+- **No host firewall:** there are no nft/iptables runtime scripts. Isolation is
+  the internal network + Squid, not a host firewall.
 - **macOS/Linux paths:** generated Compose uses absolute config/data paths and
   a relative `..:/workspace` mount. Re-init if the project or repo moves.
 - **OpenSpec:** the repo uses OpenSpec. Planning artifacts live under

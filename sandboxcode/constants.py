@@ -35,6 +35,11 @@ SERVER_PORT = 4096
 DEFAULT_PROXY_IMAGE = "ubuntu/squid:latest"
 DEFAULT_FORWARD_IMAGE = "alpine/socat:latest"
 
+EGRESS_MODES = ("direct", "allowlist", "denylist", "internet-only")
+EGRESS_PROXY_MODES = ("allowlist", "denylist", "internet-only")
+EGRESS_LIST_MODES = ("allowlist", "denylist")
+DEFAULT_MASK = ".git"
+
 API_KEY_VARS = [
     "DEEPSEEK_API_KEY",
     "ZAI_API_KEY",

@@ -28,8 +28,11 @@ def _add_init_args(parser: argparse.ArgumentParser) -> None:
         help="Mount ~/.ssh read-only and ~/.config/gh writable. SECURITY: exposes GitHub credentials",
     )
     parser.add_argument(
-        "--egress", choices=("direct", "allowlist", "denylist"), default=None,
-        help="Egress policy: direct, allowlist, or denylist (default: direct or existing mode)",
+        "--egress", choices=constants.EGRESS_MODES, default=None,
+        help=(
+            "Egress policy: direct, allowlist, denylist, or internet-only "
+            "(default: direct or existing mode)"
+        ),
     )
     parser.add_argument(
         "--deny", action="append", default=None, metavar="DOMAIN",
@@ -37,7 +40,7 @@ def _add_init_args(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--hardened", action="store_true",
-        help="Read-only config, resource limits, no SSH/GitHub, isolated gateway mode",
+        help="Read-only config, default resource limits, no SSH/GitHub; proxy gateway isolation when supported",
     )
     parser.add_argument(
         "--port", type=int, default=None,
@@ -57,15 +60,26 @@ def _add_init_args(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--no-git", action="store_true",
-        help="Hide the real .git behind a disposable per-project repository",
+        help="Alias for --mask .git (hide the repository inside the container)",
+    )
+    parser.add_argument(
+        "--mask", action="append", default=None, metavar="PATH",
+        help=(
+            "Mask a workspace-relative path inside the container (repeatable; "
+            f"default: {constants.DEFAULT_MASK})"
+        ),
+    )
+    parser.add_argument(
+        "--no-mask", action="append", default=None, metavar="PATH",
+        help="Remove a path from the default mask set (repeatable; e.g. .git)",
+    )
+    parser.add_argument(
+        "--no-publish", action="store_true",
+        help="Do not publish the OpenCode port; use the in-container TUI only",
     )
     parser.add_argument(
         "--no-init", action="store_true",
         help="Do not create or run .sandbox-code/sandbox-init.sh",
-    )
-    parser.add_argument(
-        "--init-template", action="store_true",
-        help="Compatibility flag; init creates the sandbox-init.sh template automatically",
     )
     parser.add_argument(
         "--memory", default=None,

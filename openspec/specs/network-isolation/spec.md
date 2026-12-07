@@ -18,19 +18,27 @@ Without a proxy mode (`--egress direct`), the sandbox SHALL use the default brid
 - **THEN** the CLI prints a warning about plain HTTP and LAN exposure
 
 #### Scenario: Proxy mode exposure
-- **WHEN** the project uses `--egress allowlist` or `--egress denylist`
+- **WHEN** the project uses `--egress allowlist`, `--egress denylist`, or `--egress internet-only`
 - **THEN** the bridge publication is replaced by the proxy stack and port-forwarder
 
+#### Scenario: TUI-only exposure
+- **WHEN** the project uses `--no-publish`
+- **THEN** no host port is published and no port-forwarder is generated
+
 ### Requirement: Isolated stack
-With `--egress allowlist` or `--egress denylist`, the generated stack SHALL contain an internal-only `opencode` service, a dual-homed egress proxy, and a dual-homed TCP port-forwarder. The `opencode` service MUST NOT publish ports; the forwarder SHALL publish the host port.
+With `--egress allowlist`, `--egress denylist`, or `--egress internet-only`, the generated stack SHALL contain an internal-only `opencode` service and a dual-homed egress proxy. Unless `--no-publish` is used, it SHALL also contain a dual-homed TCP port-forwarder. The `opencode` service MUST NOT publish ports; the forwarder SHALL publish the host port.
 
 #### Scenario: Services generated
 - **WHEN** the user initializes with a proxy egress mode
-- **THEN** the Compose file contains the three services and no published port on `opencode`
+- **THEN** the Compose file contains `egress-proxy` and no published port on `opencode`; `port-forward` is present unless `--no-publish` was used
 
 #### Scenario: Inbound path
 - **WHEN** a client connects to the published host port
 - **THEN** the forwarder relays the connection to `opencode:4096`
+
+#### Scenario: TUI-only
+- **WHEN** the project uses `--no-publish`
+- **THEN** no host port is published and the TUI connects over container loopback
 
 ### Requirement: Internal network
 The proxy stack SHALL attach `opencode` only to a network with `internal: true`. Where supported, the network MUST use `gateway_mode_ipv4: isolated` so the container cannot reach host services through the bridge gateway.

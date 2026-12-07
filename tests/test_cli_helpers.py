@@ -18,6 +18,21 @@ class CliParserTests(unittest.TestCase):
             cli.build_parser().parse_args(["init", "--isolated"])
         self.assertEqual(raised.exception.code, 2)
 
+    def test_init_template_flag_is_removed(self):
+        with self.assertRaises(SystemExit) as raised:
+            cli.build_parser().parse_args(["init", "--init-template"])
+        self.assertEqual(raised.exception.code, 2)
+
+    def test_internet_only_and_mask_flags(self):
+        args = cli.build_parser().parse_args([
+            "init", "--egress", "internet-only", "--no-publish",
+            "--mask", ".env", "--no-mask", ".git",
+        ])
+        self.assertEqual(args.egress, "internet-only")
+        self.assertTrue(args.no_publish)
+        self.assertEqual(args.mask, [".env"])
+        self.assertEqual(args.no_mask, [".git"])
+
 
 class RunParserTests(unittest.TestCase):
     def test_default_mode_is_tui(self):

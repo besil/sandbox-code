@@ -8,7 +8,7 @@ Defines the host-global API key environment shared by every sandbox project.
 
 ### Requirement: Global env file
 The system SHALL store provider API keys in
-`~/.config/sandbox-code/opencode.env` with mode 0600 and one `KEY=VALUE` per
+`~/.sandbox-code/config/opencode.env` with mode 0600 and one `KEY=VALUE` per
 line.
 
 #### Scenario: Global file created
