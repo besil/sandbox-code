@@ -28,6 +28,14 @@ def _add_init_args(parser: argparse.ArgumentParser) -> None:
         help="Mount ~/.ssh read-only and ~/.config/gh writable. SECURITY: exposes GitHub credentials",
     )
     parser.add_argument(
+        "--fragment", action="store_true",
+        help="Generate an includable fragment even without a root host Compose file",
+    )
+    parser.add_argument(
+        "--standalone", action="store_true",
+        help="Force standalone mode even when a root host Compose file exists",
+    )
+    parser.add_argument(
         "--egress", choices=("direct", "allowlist", "denylist"), default=None,
         help="Egress policy: direct, allowlist, or denylist (default: direct or existing mode)",
     )

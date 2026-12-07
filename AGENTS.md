@@ -43,6 +43,22 @@ sandbox-code -> sandbox-code.py -> sandboxcode.cli
 
 - `init` resolves the project root and writes a **local** Compose stack. The
   Compose file is trusted input; it controls host mounts and network isolation.
+- `init` selects **fragment mode** automatically when a root
+  `docker-compose.yml`/`.yaml` or `compose.yaml`/`.yml` exists: the generated
+  file omits the top-level `name`, joins the host project's `default` network,
+  and is included by the host project with `include:`. `--standalone` forces
+  the old output; `--fragment` forces a fragment. Override files and
+  subdirectories do not trigger detection. `init` never edits the host Compose
+  file; it prints the snippet.
+- Fragment mode gives the agent the project network, the shared source at
+  `/workspace`, and the project environment. It deliberately adds **no service
+  lifecycle control**: no Docker socket, no control API, no token. Restarts,
+  rebuilds, and logs are host-side `docker compose` actions performed by the
+  human.
+- `run`/`stop`/`logs`/`status` detect fragment mode and operate on the host
+  project (`docker compose -f <host>`); `stop` targets only `opencode`, leaving
+  app services running. `run` warns when a standalone project has gained a root
+  host Compose file, because `init --force` would convert it.
 - `run` starts the stack detached, waits for health, then attaches the
   in-container TUI with `docker compose exec -it ... opencode --server
   http://127.0.0.1:4096`. The TUI is a client of the same server, so the host
@@ -63,13 +79,13 @@ sandbox-code -> sandbox-code.py -> sandboxcode.cli
 | Command | Notes |
 |---|---|
 | `init` | Generates project files; refuses overwrite without `--force` |
-| `build` | Image build, auxiliary image pulls, Compose validation; no start |
-| `run` | Attach the in-container TUI (default); requires a TTY; stops the stack on exit; `--timeout` |
+| `build` | Image build, auxiliary image pulls, Compose validation; no start. Fragment mode builds only `opencode` |
+| `run` | Attach the in-container TUI (default); requires a TTY; stops the stack on exit; `--timeout`. Fragment mode starts the host project but stops only the sandbox on exit |
 | `run server` | Start, wait for health, print details, follow logs; `-d`/`--detach` returns after startup; `--timeout` |
-| `stop` | `docker compose stop`; `--down` removes containers |
-| `logs` | `-f`, `--tail`, `--service` |
+| `stop` | `docker compose stop`; `--down` removes containers. Fragment mode targets only `opencode` |
+| `logs` | `-f`, `--tail`, `--service`; fragment mode defaults to `opencode` |
 | `status` | Compose state, `/api/info` health, URL, password, egress list size |
-| `features` | Enabled project features: SSH, GitHub, no-git, hardening, egress mode, init script, OpenSpec, egress list |
+| `features` | Enabled project features: mode, SSH, GitHub, no-git, hardening, egress mode, init script, OpenSpec, egress list |
 | `clean` | Remove stack + generated files; keeps `sandbox-init.sh`; `--purge-data` |
 | `reset` | Remove `~/.sandbox-code`; requires `--yes` in non-interactive use |
 | `version` | Runs `opencode --version` and `openspec --version` in the image |
@@ -81,7 +97,7 @@ No subcommand means `run`, which attaches the TUI. There is deliberately no
 
 ```
 .sandbox-code/
-  docker-compose.yml   # stack, mounts, ports, network, health check
+  docker-compose.yml   # standalone stack, or includable fragment in integrated mode
   .env                 # 0600: password, bind, port, mode flags
   entrypoint.sh        # init script + openspec init + exec opencode serve
   sandbox-init.sh      # created from the template by default; --no-init skips it
@@ -153,6 +169,19 @@ proxy and forwarder are required.
   init script, and `.env`, but cannot modify them. Host-side edits remain
   trusted input; review them before restarting an unsupervised agent. There is
   no checksum guard; the read-only mount is the in-container boundary.
+- **Fragment detection:** fragment mode is chosen by a root host Compose file
+  (`docker-compose.yml`/`.yaml`, `compose.yaml`/`.yml`). Override files and
+  subdirectories do not count. `init` never edits the host file; it prints the
+  `include:` snippet. `--standalone` forces the old output. Converting a running
+  standalone project is refused until `sandbox-code stop --down`.
+- **No service control:** fragment mode gives the agent the project network,
+  shared source, and environment. It intentionally does **not** mount
+  `/var/run/docker.sock`, expose a control API, or provide tokens. Restarts,
+  rebuilds, and logs are host-side `docker compose` actions performed by the
+  human. Do not add a Docker socket to `opencode` to "make the agent
+  autonomous"; that removes the sandbox boundary.
+- **Compose include:** fragment mode requires Compose v2.20+ and cannot be
+  combined with proxy egress modes (`--egress allowlist|denylist`).
 - **Egress list read access:** the agent can read
   `.sandbox-code/allowlist.txt`/`denylist.txt` and `.env`; the read-only mount
   protects writes, not confidentiality. Keep secrets that must not be read

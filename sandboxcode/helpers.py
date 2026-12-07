@@ -10,6 +10,7 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -120,6 +121,59 @@ def is_initialized(workspace: pathlib.Path) -> bool:
     return compose_path(workspace).is_file()
 
 
+def host_compose_path(workspace: pathlib.Path) -> pathlib.Path | None:
+    """Return the root host Compose file, if one exists."""
+    for name in constants.HOST_COMPOSE_FILES:
+        path = workspace / name
+        if path.is_file():
+            return path
+    return None
+
+
+def compose_mode(workspace: pathlib.Path) -> str:
+    """Return "standalone" or "fragment" for an initialized project."""
+    env = read_env(env_path(workspace))
+    mode = env.get("SANDBOX_MODE", "")
+    if mode in ("standalone", "fragment"):
+        return mode
+    path = compose_path(workspace)
+    if not path.is_file():
+        return "standalone"
+    for line in path.read_text().splitlines():
+        if line.startswith("name:"):
+            return "standalone"
+    return "fragment"
+
+
+def container_exists(name: str) -> bool:
+    """Return True when a container with this exact name exists."""
+    try:
+        result = subprocess.run(
+            ["docker", "ps", "-a", "--filter", f"name=^{name}$",
+             "--format", "{{.Names}}"],
+            capture_output=True, text=True, timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return result.returncode == 0 and name in result.stdout.split()
+
+
+def warn_pending_conversion(workspace: pathlib.Path) -> bool:
+    """Warn when a standalone project could be converted to a fragment."""
+    if not is_initialized(workspace) or compose_mode(workspace) != "standalone":
+        return False
+    host = host_compose_path(workspace)
+    if host is None:
+        return False
+    print(
+        f"[WARNING] {host.name} was detected, but this project was initialized "
+        "standalone. Re-run 'sandbox-code init --force' to integrate the "
+        "sandbox with the host Compose project.",
+        file=sys.stderr,
+    )
+    return True
+
+
 def compose_includes_global_env(workspace: pathlib.Path) -> bool:
     path = compose_path(workspace)
     if not path.is_file():
@@ -165,6 +219,7 @@ def detect_features(workspace: pathlib.Path) -> dict[str, object]:
     return {
         "project": str(workspace),
         "container": container_name(workspace),
+        "mode": compose_mode(workspace),
         "image": env.get("SANDBOX_IMAGE", "sandbox-code:latest"),
         "bind": env.get("SANDBOX_BIND", constants.DEFAULT_BIND),
         "port": int(env.get("SANDBOX_PORT", constants.DEFAULT_PORT)),
@@ -394,6 +449,10 @@ def health_host(bind: str) -> str:
 # ---------------------------------------------------------------------------
 
 def docker_compose(workspace: pathlib.Path, *args: str) -> list[str]:
+    if compose_mode(workspace) == "fragment":
+        host = host_compose_path(workspace)
+        if host is not None:
+            return ["docker", "compose", "-f", str(host), *args]
     return [
         "docker", "compose",
         "-f", str(compose_path(workspace)),

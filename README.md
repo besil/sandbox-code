@@ -143,6 +143,8 @@ It works while the stack is stopped and does not require a Docker daemon.
 |---|---|
 | `-w, --workspace PATH` | Project directory (default: current directory) |
 | `--force` | Overwrite generated files and allow a refused project root |
+| `--fragment` | Force fragment mode (includable by a host Compose project) |
+| `--standalone` | Force standalone mode even when a root host Compose file exists |
 | `--port N` | Host port (default: 4096) |
 | `--bind ADDR` | `0.0.0.0` (default), `127.0.0.1`, `lan`, `tailscale`, or an IPv4 address |
 | `--password VALUE` | Fixed server password (default: `sandbox-code`) |
@@ -169,6 +171,15 @@ It works while the stack is stopped and does not require a Docker daemon.
 Behavior:
 
 - Generated files are refused if they already exist unless `--force` is used.
+- `init` selects **fragment mode automatically** when a root
+  `docker-compose.yml`, `docker-compose.yaml`, `compose.yaml`, or `compose.yml`
+  exists. A project with no root host Compose file stays standalone. Override
+  files and Compose files in subdirectories do not trigger fragment mode.
+  Use `--standalone` to force the standalone output.
+- `init` never modifies an existing host Compose file; it prints the `include`
+  snippet to add. Fragment mode rejects `--egress allowlist|denylist`.
+- Converting a running standalone project to fragment mode is refused until
+  `sandbox-code stop --down` has run.
 - `init` copies `templates/sandbox-init.sh` to `.sandbox-code/sandbox-init.sh` by default. The template is fully commented, so it does nothing until you uncomment a section. `--no-init` skips creating/running it; an existing script is never overwritten.
 - The password, port, and bind from an existing `.env` are preserved on `--force` unless overridden.
 - New projects default to the password `sandbox-code`; `init` warns while the default is in use.
@@ -183,7 +194,7 @@ All generated project files live in `.sandbox-code/`:
 
 | File | Purpose |
 |---|---|
-| `docker-compose.yml` | The full stack: services, mounts, ports, network, health check |
+| `docker-compose.yml` | The full stack, or an includable fragment when a root host Compose file exists |
 | `.env` | Password, bind, port, mode flags (mode 0600) |
 | `entrypoint.sh` | Runs the init script and OpenSpec setup, then `opencode serve` |
 | `sandbox-init.sh` | Created from the template by default; edit it for project dependencies |
@@ -259,6 +270,99 @@ ports:
 This is simple and works for LAN clients, but the container can reach your LAN and the server is plain HTTP. Use `--bind 127.0.0.1` with an SSH tunnel, or bind a Tailscale address, when the network is not trusted.
 
 `run` (the TUI) does not need the published port because the TUI connects over loopback, but the stack still publishes it as configured. For TUI-only projects, initialize with `--bind 127.0.0.1` so the server is not exposed on the LAN.
+
+## Integrated development
+
+If the project already has a root Compose file, `init` generates an **includable
+fragment** instead of a standalone stack. Add the `include` block that `init`
+prints:
+
+```bash
+cd ~/Developer/myapp
+sandbox-code init
+```
+
+Add to `docker-compose.yml`:
+
+```yaml
+include:
+  - path: .sandbox-code/docker-compose.yml
+
+services:
+  opencode:
+    environment:
+      DATABASE_URL: postgresql://postgres:dev@postgres:5432/app
+      AMQP_URL: amqp://guest:guest@rabbitmq:5672/
+      WEB_API_URL: http://web:8080
+```
+
+`include` merges the fragment into the same project, so service overrides in the
+host file apply to `opencode` (or use an `env_file`).
+
+Start everything with plain Compose:
+
+```bash
+docker compose up -d
+docker compose logs -f opencode
+```
+
+The agent joins the host project's default network, so it reaches services by
+Compose name:
+
+```bash
+psql "$DATABASE_URL"                 # postgres:5432
+curl http://web:8080/health
+amqp-tools ...                       # rabbitmq:5672 / rabbitmq:15672
+```
+
+Install the clients you need in `.sandbox-code/sandbox-init.sh`
+(`postgresql-client`, `amqp-tools`, `curl`, `jq`, or project-specific tools).
+The source tree is shared at `/workspace`; services that bind-mount the project
+see agent edits immediately. Services that bake sources into an image need you
+to rebuild them:
+
+```bash
+docker compose up -d --build web
+```
+
+The fragment adds **no service-control API and no Docker socket**. The agent can
+reach services and edit the shared source, but lifecycle actions stay with you:
+
+```bash
+docker compose restart web
+docker compose logs -f web
+docker compose up -d --build web
+```
+
+Security notes:
+
+- The `opencode` container never receives `/var/run/docker.sock`.
+- Use dev-only database and broker credentials. The agent can read `.env` and
+  the project source.
+- `include` requires Compose v2.20+.
+- Proxy egress modes cannot be combined with fragment mode.
+
+The host lifecycle is plain Compose (`up`, `down`, `restart`, `logs`, `ps`).
+`sandbox-code run`, `stop`, `logs`, and `status` remain available and, in
+fragment mode, operate on the host project; `stop` only targets `opencode`,
+leaving app services running.
+
+### New project
+
+A blank project starts standalone. Add a root `docker-compose.yml` when the
+project needs services, then convert:
+
+```bash
+sandbox-code init                  # standalone
+# add docker-compose.yml with postgres/rabbitmq/web ...
+sandbox-code stop --down
+sandbox-code init --force          # auto-detects -> fragment
+# add the printed include: block
+docker compose up -d
+```
+
+Sessions survive the conversion because the data directory is keyed by
+workspace path.
 
 ## Proxy egress modes
 

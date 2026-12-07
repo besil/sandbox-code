@@ -7,7 +7,7 @@ Lets the OpenCode agent work inside the host project's Docker Compose network wi
 ## ADDED Requirements
 
 ### Requirement: Host project network
-The generated fragment SHALL attach `opencode` to the host project's default network and to any additional project networks configured by the host Compose file. The agent MUST be able to reach host services by their Compose service names.
+The generated fragment SHALL attach `opencode` to the host project's default network. The host Compose file MAY attach it to additional project networks. The agent MUST be able to reach host services by their Compose service names.
 
 #### Scenario: Database and broker reachable
 - **WHEN** the host project runs Postgres and RabbitMQ in the same Compose project
@@ -47,12 +47,16 @@ The agent SHALL be able to inspect network services with generic tools installed
 - **THEN** it can inspect queues, exchanges, and messages
 
 ### Requirement: Access boundaries
-The `opencode` container MUST NOT receive the Docker socket or host filesystem paths beyond the project, config, and data mounts. Container logs and lifecycle actions MUST be available only through the control service.
+The `opencode` container MUST NOT receive the Docker socket, a service-control API, or host filesystem paths beyond the project, config, and data mounts. Container lifecycle actions and logs are host-side `docker compose` operations performed by the human, not by the agent.
 
 #### Scenario: No Docker socket
 - **WHEN** the agent inspects `/var/run/docker.sock`
 - **THEN** the socket is absent
 
-#### Scenario: Logs through the control service
-- **WHEN** the agent needs another service's logs
-- **THEN** it requests them through the control API rather than a mounted Docker socket
+#### Scenario: No service control
+- **WHEN** the agent looks for a restart, rebuild, or logs API
+- **THEN** none exists in the sandbox
+
+#### Scenario: Human drives lifecycle
+- **WHEN** a service does not hot-reload after a source edit
+- **THEN** the human restarts or rebuilds it with `docker compose`

@@ -52,7 +52,9 @@ class RuntimeTests(unittest.TestCase):
         self.data = self.root / "data"
         self.config.mkdir()
         self.data.mkdir()
-        (self.project / constants.SANDBOX_DIR / constants.COMPOSE_FILE).write_text("services: {}\n")
+        (self.project / constants.SANDBOX_DIR / constants.COMPOSE_FILE).write_text(
+            'name: "sandbox-code-test"\nservices: {}\n'
+        )
         helpers.write_env(
             helpers.env_path(self.project),
             {
@@ -64,6 +66,19 @@ class RuntimeTests(unittest.TestCase):
                 "SANDBOX_DATA_DIR": str(self.data),
             },
         )
+
+    def test_fragment_stop_scopes_sandbox_services(self):
+        values = helpers.read_env(helpers.env_path(self.project))
+        values["SANDBOX_MODE"] = "fragment"
+        helpers.write_env(helpers.env_path(self.project), values)
+        (self.project / "docker-compose.yml").write_text(
+            'name: "myapp"\nservices: {}\n'
+        )
+        fake = mock.Mock(return_value=result(0))
+        with mock.patch("sandboxcode.runtime._run", fake), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(runtime.cmd_stop(make_args(self.project)), 0)
+        fake.assert_called_once_with(self.project, "stop", "opencode")
 
     def test_build_isolated_pulls_auxiliary_images(self):
         values = helpers.read_env(helpers.env_path(self.project))

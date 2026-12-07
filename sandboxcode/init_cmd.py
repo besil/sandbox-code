@@ -73,12 +73,29 @@ def _egress_update(args, workspace: pathlib.Path) -> int | None:
     return 0
 
 
+def _resolve_mode(args, workspace: pathlib.Path) -> str:
+    """Choose standalone or fragment mode from flags and the project root."""
+    fragment = bool(getattr(args, "fragment", False))
+    standalone = bool(getattr(args, "standalone", False))
+    if fragment and standalone:
+        raise helpers.SandboxError("--fragment and --standalone are mutually exclusive.")
+
+    if standalone:
+        return "standalone"
+    if fragment:
+        return "fragment"
+    return "fragment" if helpers.host_compose_path(workspace) is not None else "standalone"
+
+
 def _resolve_settings(args, workspace: pathlib.Path, existing_compose: bool,
-                      existing_env: dict[str, str]) -> dict:
+                      existing_env: dict[str, str], mode: str) -> dict:
     if args.allow and args.deny:
         raise helpers.SandboxError("--allow and --deny are mutually exclusive.")
     if args.hardened and (args.ssh or args.github):
         raise helpers.SandboxError("--hardened cannot be combined with --ssh or --github.")
+
+    fragment = mode == "fragment"
+
 
     egress_mode = args.egress
     if egress_mode is None:
@@ -96,6 +113,13 @@ def _resolve_settings(args, workspace: pathlib.Path, existing_compose: bool,
         raise helpers.SandboxError("--egress direct cannot be combined with --allow or --deny.")
 
     proxy = egress_mode in ("allowlist", "denylist")
+    if fragment and proxy:
+        raise helpers.SandboxError(
+            "Fragment mode cannot be combined with proxy egress "
+            "(--egress allowlist or --egress denylist); use --egress direct "
+            "or --standalone."
+        )
+
     hardened = bool(args.hardened)
 
     port = args.port
@@ -154,6 +178,8 @@ def _resolve_settings(args, workspace: pathlib.Path, existing_compose: bool,
         pids_limit = args.pids_limit
 
     return {
+        "mode": mode,
+        "fragment": fragment,
         "egress_mode": egress_mode,
         "proxy": proxy,
         "hardened": hardened,
@@ -188,6 +214,7 @@ def _build_env(settings: dict, existing_env: dict[str, str]) -> dict[str, str]:
     values["SANDBOX_BIND"] = settings["bind"]
     values["SANDBOX_PORT"] = str(settings["port"])
     values["SANDBOX_EGRESS_MODE"] = settings["egress_mode"]
+    values["SANDBOX_MODE"] = settings["mode"]
     values["SANDBOX_HARDENED"] = "1" if settings["hardened"] else "0"
     values.pop("SANDBOX_ISOLATED", None)
     values["SANDBOX_NO_INIT"] = "1" if settings["no_init"] else "0"
@@ -206,10 +233,18 @@ def _build_env(settings: dict, existing_env: dict[str, str]) -> dict[str, str]:
 
 def run(args) -> int:
     workspace = helpers.project_root(args.workspace, force=args.force)
+    mode = _resolve_mode(args, workspace)
     existing_compose = helpers.compose_path(workspace).is_file()
     existing_env = helpers.read_env(helpers.env_path(workspace))
 
-    allow_update = _egress_update(args, workspace)
+    if mode == "fragment" and args.egress in ("allowlist", "denylist"):
+        raise helpers.SandboxError(
+            "Fragment mode cannot be combined with proxy egress "
+            "(--egress allowlist or --egress denylist); use --egress direct "
+            "or --standalone."
+        )
+
+    allow_update = None if mode == "fragment" else _egress_update(args, workspace)
     if allow_update is not None:
         return allow_update
 
@@ -218,7 +253,17 @@ def run(args) -> int:
             f"{helpers.compose_path(workspace)} already exists. Use --force to regenerate it."
         )
 
-    settings = _resolve_settings(args, workspace, existing_compose, existing_env)
+    if (existing_compose
+            and helpers.compose_mode(workspace) != mode
+            and helpers.container_exists(helpers.container_name(workspace))):
+        raise helpers.SandboxError(
+            "The sandbox container still exists. Run 'sandbox-code stop --down' "
+            "before changing integration modes."
+        )
+
+    settings = _resolve_settings(
+        args, workspace, existing_compose, existing_env, mode,
+    )
 
     sb = helpers.sb_dir(workspace)
     sb.mkdir(parents=True, exist_ok=True)
@@ -259,6 +304,7 @@ def run(args) -> int:
         pids_limit=settings["pids_limit"],
         squid_conf=helpers.squid_conf_path(workspace) if settings["proxy"] else None,
         gateway_mode=settings["gateway_mode"],
+        fragment=settings["fragment"],
     )
 
     helpers.compose_path(workspace).write_text(compose.render_compose(compose_config))
@@ -305,6 +351,11 @@ def run(args) -> int:
     _info(f"Password:   {settings['password']}")
     _info(f"Egress:     {settings['egress_mode']}")
     _info(f"Hardened:   {'yes' if settings['hardened'] else 'no'}")
+    _info(f"Mode:       {settings['mode']}")
+    if settings["fragment"]:
+        _info("Include:    add to the host Compose file:")
+        _info("  include:")
+        _info("    - path: .sandbox-code/docker-compose.yml")
     if settings["password"] == constants.DEFAULT_PASSWORD:
         _warn("Using the default password 'sandbox-code'. Change it with "
               "--password <secret> on the next init --force.")
@@ -325,6 +376,9 @@ def run(args) -> int:
             _warn("The denylist is empty; all egress is allowed. Add blocked domains with "
                   f"'sandbox-code init --deny <domain>' or edit "
                   f"{helpers.egress_list_path(workspace, 'denylist')}.")
-    _info("Next: sandbox-code build   (optional)")
-    _info("      sandbox-code run")
+    if settings["fragment"]:
+        _info("Next: docker compose up -d")
+    else:
+        _info("Next: sandbox-code build   (optional)")
+        _info("      sandbox-code run")
     return 0

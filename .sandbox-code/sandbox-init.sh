@@ -16,9 +16,14 @@
 
 set -euo pipefail
 
-# export DEBIAN_FRONTEND=noninteractive
+export DEBIAN_FRONTEND=noninteractive
 
-# apt-get update
+apt-get update
+
+# # --- PostgreSQL client (psql) -------------------------------------------------
+if ! command -v psql >/dev/null 2>&1; then
+    apt-get install -y --no-install-recommends postgresql-client
+fi
 
 # # --- Go ----------------------------------------------------------------------
 # if ! command -v go >/dev/null 2>&1; then
@@ -72,3 +77,6 @@ set -euo pipefail
 # these variables simply make the toolchains explicit).
 # export GOPATH="$HOME/go"
 # export JAVA_HOME="${JAVA_HOME:-/opt/java/temurin-26}"
+
+apt-get clean
+rm -rf /var/lib/apt/lists/*

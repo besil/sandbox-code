@@ -64,6 +64,14 @@ class IsolatedComposeTests(unittest.TestCase):
         self.assertNotIn("Acquire::http::Proxy", script)
         self.assertIn("exec opencode serve", script)
 
+    def test_entrypoint_prints_connect_command(self):
+        script = compose.render_entrypoint(
+            self.workspace, False, "initkey", "opsspec",
+        )
+        self.assertIn("[sandbox-code] Connect: OPENCODE_PASSWORD=%q", script)
+        self.assertIn("opencode --server http://%s:%s", script)
+        self.assertIn('host="127.0.0.1"', script)
+
 
 class SquidConfigTests(unittest.TestCase):
     def setUp(self):

@@ -50,6 +50,13 @@ def _is_proxy(env: dict[str, str]) -> bool:
     return _egress_mode(env) in ("allowlist", "denylist")
 
 
+def _stop_args(workspace: pathlib.Path) -> list[str]:
+    """Stop only the sandbox container when the project is integrated."""
+    if helpers.compose_mode(workspace) == "fragment":
+        return ["stop", "opencode"]
+    return ["stop"]
+
+
 def _egress_list(workspace: pathlib.Path, env: dict[str, str]) -> list[str]:
     return helpers.read_egress_list(workspace, _egress_mode(env))
 
@@ -141,7 +148,7 @@ def _run_cli_tui(workspace: pathlib.Path, env: dict[str, str]) -> int:
     finally:
         stop_ok = False
         try:
-            stop_ok = _run(workspace, "stop").returncode == 0
+            stop_ok = _run(workspace, *_stop_args(workspace)).returncode == 0
         except (KeyboardInterrupt, helpers.SandboxError):
             pass
         if stop_ok:
@@ -170,6 +177,8 @@ def cmd_build(args) -> int:
     _require_initialized(workspace)
     _require_current_state_paths(workspace)
     helpers.refresh_global_env()
+    env = _env(workspace)
+    fragment = helpers.compose_mode(workspace) == "fragment"
 
     config = _run(workspace, "config", "-q", capture=True)
     if config.returncode != 0:
@@ -179,12 +188,13 @@ def cmd_build(args) -> int:
     build_args = ["build"]
     if getattr(args, "no_cache", False):
         build_args.append("--no-cache")
+    if fragment:
+        build_args.append("opencode")
     result = _run(workspace, *build_args)
     if result.returncode != 0:
         raise helpers.SandboxError("docker compose build failed.")
 
-    env = _env(workspace)
-    if _is_proxy(env):
+    if not fragment and _is_proxy(env):
         result = _run(workspace, "pull", "egress-proxy", "port-forward")
         if result.returncode != 0:
             raise helpers.SandboxError("Pulling the egress proxy images failed.")
@@ -202,6 +212,7 @@ def cmd_run(args) -> int:
     _require_initialized(workspace)
     _require_current_state_paths(workspace)
 
+    helpers.warn_pending_conversion(workspace)
     helpers.refresh_global_env()
     if helpers.compose_includes_global_env(workspace):
         helpers.migrate_project_api_keys(workspace)
@@ -277,7 +288,7 @@ def cmd_run(args) -> int:
         print()
         print("[INFO] Stopping the stack...")
         try:
-            _run(workspace, "stop")
+            _run(workspace, *_stop_args(workspace))
         except KeyboardInterrupt:
             pass
         print("[INFO] Stopped the stack. Start it again with 'sandbox-code run server'.")
@@ -287,12 +298,23 @@ def cmd_run(args) -> int:
 def cmd_stop(args) -> int:
     workspace = helpers.project_root(args.workspace)
     _require_initialized(workspace)
+    fragment = helpers.compose_mode(workspace) == "fragment"
+    sandbox_services = ["opencode"]
+
     if getattr(args, "down", False):
-        result = _run(workspace, "down", "--remove-orphans")
-        message = "Removed the Compose stack."
+        if fragment:
+            result = _run(workspace, "rm", "-s", "-f", *sandbox_services)
+            message = "Removed the sandbox containers; host services are untouched."
+        else:
+            result = _run(workspace, "down", "--remove-orphans")
+            message = "Removed the Compose stack."
     else:
-        result = _run(workspace, "stop")
-        message = "Stopped the Compose stack; containers and data are preserved."
+        if fragment:
+            result = _run(workspace, "stop", *sandbox_services)
+            message = "Stopped the sandbox containers; host services keep running."
+        else:
+            result = _run(workspace, "stop")
+            message = "Stopped the Compose stack; containers and data are preserved."
     if result.returncode != 0:
         raise helpers.SandboxError("docker compose stop/down failed.")
     print(f"[INFO] {message}")
@@ -309,6 +331,8 @@ def cmd_logs(args) -> int:
         command.extend(["--tail", str(args.tail)])
     if getattr(args, "service", None):
         command.append(args.service)
+    elif helpers.compose_mode(workspace) == "fragment":
+        command.append("opencode")
     try:
         result = _run(workspace, *command)
     except KeyboardInterrupt:
@@ -322,6 +346,7 @@ def cmd_status(args) -> int:
     _require_current_state_paths(workspace)
     env = _env(workspace)
 
+    helpers.warn_pending_conversion(workspace)
     result = _run(workspace, "ps", capture=True)
     if result.stdout:
         print(result.stdout.rstrip())
@@ -363,6 +388,7 @@ def cmd_features(args) -> int:
 
     line("Project:", features["project"])
     line("Container:", features["container"])
+    line("Mode:", features["mode"])
     line("Image:", features["image"])
     line("Bind:", f"{features['bind']}:{features['port']}")
     print()
@@ -393,9 +419,14 @@ def cmd_clean(args) -> int:
     workspace = helpers.project_root(args.workspace)
     _require_initialized(workspace)
     env = _env(workspace)
+    fragment = helpers.compose_mode(workspace) == "fragment"
+    sandbox_services = ["opencode"]
 
     try:
-        _run(workspace, "down", "--remove-orphans")
+        if fragment:
+            _run(workspace, "rm", "-s", "-f", *sandbox_services)
+        else:
+            _run(workspace, "down", "--remove-orphans")
     except helpers.SandboxError:
         pass
 

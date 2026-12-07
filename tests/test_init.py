@@ -27,6 +27,8 @@ def make_args(workspace: pathlib.Path, **overrides):
         github=False,
         egress=None,
         deny=None,
+        fragment=False,
+        standalone=False,
         hardened=False,
         port=None,
         bind="127.0.0.1",
@@ -337,6 +339,125 @@ class InitTests(unittest.TestCase):
             helpers.read_allowlist(self.project),
             ["a.example.com", "b.example.com"],
         )
+
+    # -- integrated (fragment) mode --------------------------------------
+
+    def write_host_compose(self, name: str = "docker-compose.yml") -> pathlib.Path:
+        path = self.project / name
+        path.write_text(
+            'name: "myapp"\nservices:\n  postgres:\n    image: postgres:16\n'
+        )
+        return path
+
+    def compose_lines(self) -> list[str]:
+        return [
+            line for line in helpers.compose_path(self.project).read_text().splitlines()
+            if line and not line.startswith("#")
+        ]
+
+    def test_auto_fragment_with_host_compose(self):
+        host = self.write_host_compose()
+        before = host.read_bytes()
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            self.assertEqual(init_cmd.run(self.args(no_init=True)), 0)
+        self.assertEqual(host.read_bytes(), before)
+        lines = self.compose_lines()
+        self.assertFalse(lines[0].startswith("name:"))
+        compose = "\n".join(lines)
+        self.assertIn("  default: {}", compose)
+        self.assertIn("      - default", compose)
+        self.assertNotIn("sandbox-control", compose)
+        self.assertNotIn("docker.sock", compose)
+        self.assertNotIn("SANDBOX_CONTROL", compose)
+        values = helpers.read_env(helpers.env_path(self.project))
+        self.assertEqual(values["SANDBOX_MODE"], "fragment")
+        self.assertNotIn("SANDBOX_CONTROL", values)
+        self.assertIn("include:", stdout.getvalue())
+
+    def test_standalone_without_host_compose(self):
+        self.assertEqual(init_cmd.run(self.args(no_init=True)), 0)
+        values = helpers.read_env(helpers.env_path(self.project))
+        self.assertEqual(values["SANDBOX_MODE"], "standalone")
+        self.assertTrue(self.compose_lines()[0].startswith("name:"))
+
+    def test_standalone_override_with_host_compose(self):
+        self.write_host_compose()
+        self.assertEqual(init_cmd.run(self.args(no_init=True, standalone=True)), 0)
+        compose = "\n".join(self.compose_lines())
+        self.assertTrue(self.compose_lines()[0].startswith("name:"))
+        self.assertNotIn("sandbox-control", compose)
+        self.assertNotIn("docker.sock", compose)
+        self.assertEqual(
+            helpers.read_env(helpers.env_path(self.project))["SANDBOX_MODE"],
+            "standalone",
+        )
+
+    def test_override_only_file_is_standalone(self):
+        (self.project / "docker-compose.override.yml").write_text("services: {}\n")
+        self.assertEqual(init_cmd.run(self.args(no_init=True)), 0)
+        self.assertEqual(
+            helpers.read_env(helpers.env_path(self.project))["SANDBOX_MODE"],
+            "standalone",
+        )
+        self.assertNotIn("sandbox-control", helpers.compose_path(self.project).read_text())
+
+    def test_compose_in_subdirectory_is_standalone(self):
+        sub = self.project / "dev"
+        sub.mkdir()
+        (sub / "docker-compose.yml").write_text("services: {}\n")
+        self.assertEqual(init_cmd.run(self.args(no_init=True)), 0)
+        self.assertEqual(
+            helpers.read_env(helpers.env_path(self.project))["SANDBOX_MODE"],
+            "standalone",
+        )
+
+    def test_fragment_without_host_compose(self):
+        self.assertEqual(init_cmd.run(self.args(no_init=True, fragment=True)), 0)
+        self.assertEqual(
+            helpers.read_env(helpers.env_path(self.project))["SANDBOX_MODE"],
+            "fragment",
+        )
+        compose = helpers.compose_path(self.project).read_text()
+        self.assertNotIn("sandbox-control", compose)
+        self.assertNotIn("docker.sock", compose)
+
+    def test_fragment_rejects_proxy_egress(self):
+        self.write_host_compose()
+        for mode in ("allowlist", "denylist"):
+            with self.assertRaises(helpers.SandboxError):
+                init_cmd.run(self.args(no_init=True, egress=mode))
+            self.assertFalse(helpers.compose_path(self.project).exists())
+
+    def test_conversion_refused_while_stack_running(self):
+        self.assertEqual(init_cmd.run(self.args(no_init=True)), 0)
+        self.write_host_compose()
+        with mock.patch.object(helpers, "container_exists", return_value=True):
+            with self.assertRaises(helpers.SandboxError) as ctx:
+                init_cmd.run(self.args(no_init=True, force=True))
+        self.assertIn("stop --down", str(ctx.exception))
+        self.assertEqual(
+            helpers.read_env(helpers.env_path(self.project))["SANDBOX_MODE"],
+            "standalone",
+        )
+
+    def test_conversion_allowed_when_stopped(self):
+        self.assertEqual(init_cmd.run(self.args(no_init=True)), 0)
+        self.write_host_compose()
+        with mock.patch.object(helpers, "container_exists", return_value=False):
+            self.assertEqual(init_cmd.run(self.args(no_init=True, force=True)), 0)
+        self.assertEqual(
+            helpers.read_env(helpers.env_path(self.project))["SANDBOX_MODE"],
+            "fragment",
+        )
+
+    def test_pending_conversion_warning(self):
+        self.assertEqual(init_cmd.run(self.args(no_init=True)), 0)
+        self.write_host_compose()
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            self.assertTrue(helpers.warn_pending_conversion(self.project))
+        self.assertIn("init --force", stderr.getvalue())
 
 
 if __name__ == "__main__":

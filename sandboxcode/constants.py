@@ -35,6 +35,14 @@ SERVER_PORT = 4096
 DEFAULT_PROXY_IMAGE = "ubuntu/squid:latest"
 DEFAULT_FORWARD_IMAGE = "alpine/socat:latest"
 
+# Host Compose detection.
+HOST_COMPOSE_FILES = (
+    "docker-compose.yml",
+    "docker-compose.yaml",
+    "compose.yaml",
+    "compose.yml",
+)
+
 API_KEY_VARS = [
     "DEEPSEEK_API_KEY",
     "ZAI_API_KEY",
