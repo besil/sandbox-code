@@ -149,6 +149,37 @@ class EnvTests(unittest.TestCase):
                     helpers.read_env(path)["OPENAI_API_KEY"], "new"
                 )
 
+    def test_azure_env_vars_seed_refresh_and_migrate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            workspace = root / "project"
+            (workspace / ".sandbox-code").mkdir(parents=True)
+            project = workspace / ".sandbox-code" / ".env"
+            global_env = root / "opencode.env"
+            helpers.write_env(project, {
+                "AZURE_API_KEY": "project-key",
+                "AZURE_RESOURCE_NAME": "project-resource",
+                "KEEP": "yes",
+            })
+            with mock.patch.object(constants, "GLOBAL_ENV_PATH", global_env):
+                helpers.migrate_project_api_keys(workspace)
+                migrated = helpers.read_env(global_env)
+                self.assertEqual(migrated["AZURE_API_KEY"], "project-key")
+                self.assertEqual(migrated["AZURE_RESOURCE_NAME"], "project-resource")
+                remaining = helpers.read_env(project)
+                self.assertNotIn("AZURE_API_KEY", remaining)
+                self.assertNotIn("AZURE_RESOURCE_NAME", remaining)
+                self.assertEqual(remaining["KEEP"], "yes")
+
+                with mock.patch.dict(os.environ, {
+                    "AZURE_API_KEY": "host-key",
+                    "AZURE_RESOURCE_NAME": "host-resource",
+                }, clear=True):
+                    helpers.refresh_global_env()
+                refreshed = helpers.read_env(global_env)
+                self.assertEqual(refreshed["AZURE_API_KEY"], "host-key")
+                self.assertEqual(refreshed["AZURE_RESOURCE_NAME"], "host-resource")
+
     def test_migrate_project_api_keys(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

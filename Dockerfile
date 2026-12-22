@@ -1,4 +1,4 @@
-FROM ubuntu:26.04
+FROM ubuntu:26.10
 
 ARG OPENCODE_VERSION=latest
 ARG OPENSPEC_VERSION=latest
