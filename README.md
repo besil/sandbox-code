@@ -204,6 +204,19 @@ All generated project files live in `.sandbox-code/`:
 
 `init` adds `.sandbox-code/*` and `!.sandbox-code/sandbox-init.sh` to `.gitignore`.
 
+Generated Compose project and container names use lowercase letters, digits,
+hyphens, and underscores. Dots, spaces, Unicode, and other unsupported
+characters become hyphens, leading and trailing separators are removed, and the
+descriptive part is capped at 48 characters. The full-path hash remains in the
+name for uniqueness and is used alone when no descriptive characters remain.
+For example, a folder named `foo.bar` gets a Compose project name such as
+`sandbox-code-foo-bar-16d7e5a7`.
+
+Projects initialized with an older version whose generated identifier contains
+unsupported characters must be recreated: remove the generated
+`.sandbox-code` files, preserve any customized `sandbox-init.sh`, and run
+`init` again. Existing generated stacks are not migrated.
+
 Proxy egress modes keep their list in `.sandbox-code/allowlist.txt` or
 `.sandbox-code/denylist.txt` and generate `.sandbox-code/squid.conf`. The whole
 `.sandbox-code` directory is mounted read-only inside the container, so the

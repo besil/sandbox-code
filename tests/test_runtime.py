@@ -454,5 +454,51 @@ class RuntimeTests(unittest.TestCase):
         self.assertNotIn("compose", command)
 
 
+class DottedWorkspaceRuntimeTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = pathlib.Path(self.tmp.name)
+        self.workspace = self.root / "foo.bar"
+        (self.workspace / constants.SANDBOX_DIR).mkdir(parents=True)
+        helpers.compose_path(self.workspace).write_text("services: {}\n")
+        self.data = self.root / "data" / helpers.workspace_hash(self.workspace)
+        helpers.write_env(
+            helpers.env_path(self.workspace),
+            {
+                "OPENCODE_PASSWORD": "secret",
+                "SANDBOX_BIND": "127.0.0.1",
+                "SANDBOX_PORT": "4599",
+                "SANDBOX_MODE": "standalone",
+                "SANDBOX_EGRESS_MODE": "direct",
+                "SANDBOX_CONFIG_DIR": str(self.root / "config"),
+                "SANDBOX_DATA_DIR": str(self.data),
+            },
+        )
+
+    def test_status_and_clean_use_canonical_compose_identity(self):
+        expected = helpers.compose_project_name(self.workspace)
+        self.assertNotIn(".", expected)
+        commands = []
+
+        def fake_run(command, **kwargs):
+            commands.append(command)
+            return result(0)
+
+        with mock.patch("sandboxcode.helpers.subprocess.run", side_effect=fake_run), \
+                mock.patch.object(helpers, "health_check", return_value=(True, {})), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(runtime.cmd_status(make_args(self.workspace)), 0)
+            self.assertEqual(runtime.cmd_clean(make_args(self.workspace)), 0)
+
+        self.assertEqual(commands[0][-1], "ps")
+        self.assertIn("down", commands[1])
+        for command in commands:
+            self.assertIn("-p", command)
+            self.assertEqual(command[command.index("-p") + 1], expected)
+        self.assertEqual(self.data,
+                         self.root / "data" / helpers.workspace_hash(self.workspace))
+
+
 if __name__ == "__main__":
     unittest.main()

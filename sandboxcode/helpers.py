@@ -44,9 +44,43 @@ def project_root(path: str | None = None, force: bool = False,
     return candidate
 
 
+_SLUG_MAX_LENGTH = 48
+MAX_GENERATED_NAME_LENGTH = 128
+_ASCII_LOWER = str.maketrans(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+    "abcdefghijklmnopqrstuvwxyz",
+)
+_COMPOSE_NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]*")
+_CONTAINER_NAME_RE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]+")
+
+
 def slugify(value: str) -> str:
-    slug = re.sub(r"[^a-z0-9_.-]+", "-", value.lower()).strip("._-")
+    slug = re.sub(r"[^a-z0-9_-]+", "-", value.translate(_ASCII_LOWER))
+    slug = slug.strip("-_")
+    if len(slug) > _SLUG_MAX_LENGTH:
+        slug = slug[:_SLUG_MAX_LENGTH].rstrip("-_")
     return slug
+
+
+def is_valid_generated_name(value: str) -> bool:
+    return (
+        0 < len(value) <= MAX_GENERATED_NAME_LENGTH
+        and _COMPOSE_NAME_RE.fullmatch(value) is not None
+    )
+
+
+def is_valid_compose_project_name(value: str) -> bool:
+    return (
+        0 < len(value) <= MAX_GENERATED_NAME_LENGTH
+        and _COMPOSE_NAME_RE.fullmatch(value) is not None
+    )
+
+
+def is_valid_container_name(value: str) -> bool:
+    return (
+        0 < len(value) <= MAX_GENERATED_NAME_LENGTH
+        and _CONTAINER_NAME_RE.fullmatch(value) is not None
+    )
 
 
 def _identity(workspace: pathlib.Path) -> str:
@@ -75,6 +109,22 @@ def proxy_container_name(workspace: pathlib.Path) -> str:
 
 def forward_container_name(workspace: pathlib.Path) -> str:
     return f"{compose_project_name(workspace)}-forward"
+
+
+def validate_generated_names(workspace: pathlib.Path) -> None:
+    candidates = [
+        ("Compose project name", compose_project_name(workspace),
+         is_valid_compose_project_name),
+        ("container name", container_name(workspace),
+         is_valid_container_name),
+        ("proxy container name", proxy_container_name(workspace),
+         is_valid_container_name),
+        ("forwarder container name", forward_container_name(workspace),
+         is_valid_container_name),
+    ]
+    for label, value, grammar in candidates:
+        if not is_valid_generated_name(value) or not grammar(value):
+            raise SandboxError(f"Generated {label} {value!r} is invalid.")
 
 
 def data_dir(workspace: pathlib.Path) -> pathlib.Path:

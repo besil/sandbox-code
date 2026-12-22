@@ -122,7 +122,76 @@ class IdentityTests(unittest.TestCase):
 
     def test_unusual_folder_falls_back_to_hash(self):
         workspace = pathlib.Path("/tmp/---")
-        self.assertTrue(helpers.compose_project_name(workspace).startswith("sandbox-code-"))
+        self.assertEqual(
+            helpers.compose_project_name(workspace),
+            f"sandbox-code-{helpers.workspace_hash(workspace)[:8]}",
+        )
+
+    def test_dotted_folder_has_canonical_names(self):
+        workspace = pathlib.Path("/tmp/foo.bar")
+        project = helpers.compose_project_name(workspace)
+        self.assertEqual(helpers.slugify("foo.bar"), "foo-bar")
+        self.assertTrue(project.startswith("sandbox-code-foo-bar-"))
+        self.assertNotIn(".", project)
+        self.assertTrue(helpers.is_valid_generated_name(project))
+        for name in (
+            helpers.container_name(workspace),
+            helpers.proxy_container_name(workspace),
+            helpers.forward_container_name(workspace),
+        ):
+            self.assertTrue(helpers.is_valid_generated_name(name))
+            self.assertNotIn(".", name)
+        helpers.validate_generated_names(workspace)
+
+    def test_unsupported_folder_characters_are_normalized(self):
+        cases = {
+            "My Project": "my-project",
+            "caf\u00e9::two": "caf-two",
+            "foo...bar": "foo-bar",
+            "name  with   spaces": "name-with-spaces",
+            "\u212a": "",
+        }
+        for folder, expected in cases.items():
+            with self.subTest(folder=folder):
+                self.assertEqual(helpers.slugify(folder), expected)
+
+    def test_similar_folder_names_remain_distinct(self):
+        dotted = pathlib.Path("/tmp/foo.bar")
+        hyphenated = pathlib.Path("/tmp/foo-bar")
+        self.assertNotEqual(
+            helpers.compose_project_name(dotted),
+            helpers.compose_project_name(hyphenated),
+        )
+
+    def test_long_folder_name_keeps_hash(self):
+        workspace = pathlib.Path("/tmp") / ("a" * 80)
+        project = helpers.compose_project_name(workspace)
+        digest = helpers.workspace_hash(workspace)[:8]
+        self.assertEqual(project, f"sandbox-code-{'a' * 48}-{digest}")
+        self.assertLessEqual(len(project), helpers.MAX_GENERATED_NAME_LENGTH)
+        for name in (
+            helpers.container_name(workspace),
+            helpers.proxy_container_name(workspace),
+            helpers.forward_container_name(workspace),
+        ):
+            self.assertLessEqual(len(name), helpers.MAX_GENERATED_NAME_LENGTH)
+            self.assertTrue(helpers.is_valid_generated_name(name))
+
+    def test_generated_name_validation(self):
+        self.assertTrue(helpers.is_valid_compose_project_name("sandbox-code-ok_1"))
+        self.assertFalse(helpers.is_valid_compose_project_name("sandbox-code-bad.name"))
+        self.assertFalse(helpers.is_valid_compose_project_name("-leading"))
+        self.assertTrue(helpers.is_valid_container_name("valid.name"))
+        self.assertFalse(helpers.is_valid_container_name(".leading"))
+        self.assertFalse(helpers.is_valid_generated_name("valid.name"))
+        self.assertFalse(
+            helpers.is_valid_generated_name(
+                "a" * (helpers.MAX_GENERATED_NAME_LENGTH + 1)
+            )
+        )
+        with mock.patch.object(helpers, "compose_project_name", return_value="bad.name"):
+            with self.assertRaises(helpers.SandboxError):
+                helpers.validate_generated_names(pathlib.Path("/tmp/project"))
 
 
 class EnvTests(unittest.TestCase):

@@ -233,6 +233,7 @@ def _build_env(settings: dict, existing_env: dict[str, str]) -> dict[str, str]:
 
 def run(args) -> int:
     workspace = helpers.project_root(args.workspace, force=args.force)
+    helpers.validate_generated_names(workspace)
     mode = _resolve_mode(args, workspace)
     existing_compose = helpers.compose_path(workspace).is_file()
     existing_env = helpers.read_env(helpers.env_path(workspace))

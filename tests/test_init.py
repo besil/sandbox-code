@@ -112,6 +112,101 @@ class InitTests(unittest.TestCase):
         self.assertIn(".sandbox-code/*", gitignore)
         self.assertIn("!.sandbox-code/sandbox-init.sh", gitignore)
 
+    def dotted_project(self) -> pathlib.Path:
+        workspace = self.root / "foo.bar"
+        workspace.mkdir()
+        return workspace
+
+    def dotted_args(self, workspace: pathlib.Path, **overrides):
+        base = dict(
+            port=free_port(),
+            config_dir=str(self.config),
+            data_dir=str(self.data),
+            no_init=True,
+        )
+        base.update(overrides)
+        return make_args(workspace, **base)
+
+    def test_invalid_generated_name_fails_before_writes(self):
+        with mock.patch.object(
+            helpers, "compose_project_name", return_value="sandbox-code-bad.name",
+        ):
+            with self.assertRaises(helpers.SandboxError) as ctx:
+                init_cmd.run(self.args(force=True))
+        self.assertIn("invalid", str(ctx.exception))
+        self.assertFalse(helpers.sb_dir(self.project).exists())
+
+        helpers.sb_dir(self.project).mkdir()
+        env = helpers.env_path(self.project)
+        env.write_text("OPENCODE_PASSWORD=keep\n")
+        with mock.patch.object(
+            helpers, "compose_project_name", return_value="sandbox-code-bad.name",
+        ):
+            with self.assertRaises(helpers.SandboxError):
+                init_cmd.run(self.args(force=True))
+        self.assertEqual(env.read_text(), "OPENCODE_PASSWORD=keep\n")
+        self.assertFalse(helpers.compose_path(self.project).exists())
+
+    def test_dotted_project_standalone_uses_canonical_names(self):
+        workspace = self.dotted_project()
+        expected = helpers.compose_project_name(workspace)
+        data_root = self.root / "projects"
+        self.assertRegex(expected, r"^[a-z0-9][a-z0-9_-]*$")
+        self.assertNotIn(".", expected)
+        with mock.patch.object(constants, "DATA_ROOT", data_root):
+            self.assertEqual(
+                init_cmd.run(self.dotted_args(workspace, data_dir=None)),
+                0,
+            )
+
+        compose = helpers.compose_path(workspace).read_text()
+        self.assertIn(f'name: "{expected}"', compose)
+        self.assertIn(f'container_name: "{expected}"', compose)
+        values = helpers.read_env(helpers.env_path(workspace))
+        self.assertEqual(
+            values["SANDBOX_DATA_DIR"],
+            str(data_root / helpers.workspace_hash(workspace)),
+        )
+        command = helpers.docker_compose(workspace, "ps")
+        self.assertEqual(command[:5], [
+            "docker", "compose", "-f", str(helpers.compose_path(workspace)), "-p",
+        ])
+        self.assertEqual(command[5], expected)
+
+    def test_dotted_project_proxy_names_are_canonical(self):
+        workspace = self.dotted_project()
+        with mock.patch.object(helpers, "gateway_mode_supported", return_value=True):
+            self.assertEqual(init_cmd.run(self.dotted_args(
+                workspace, egress="allowlist", allow=["api.example.com"],
+            )), 0)
+        compose = helpers.compose_path(workspace).read_text()
+        for name in (
+            helpers.compose_project_name(workspace),
+            helpers.proxy_container_name(workspace),
+            helpers.forward_container_name(workspace),
+        ):
+            self.assertNotIn(".", name)
+            self.assertIn(f'container_name: "{name}"', compose)
+            self.assertTrue(helpers.is_valid_generated_name(name))
+
+    def test_dotted_project_fragment_uses_canonical_container_name(self):
+        workspace = self.dotted_project()
+        (workspace / "docker-compose.yml").write_text(
+            'name: "hostproject"\nservices:\n  app:\n    image: app\n'
+        )
+        expected = helpers.container_name(workspace)
+        self.assertEqual(init_cmd.run(self.dotted_args(workspace)), 0)
+        compose = helpers.compose_path(workspace).read_text()
+        self.assertFalse(
+            any(line.startswith("name:") for line in compose.splitlines())
+        )
+        self.assertIn(f'container_name: "{expected}"', compose)
+        self.assertNotIn(".", expected)
+        self.assertEqual(
+            helpers.read_env(helpers.env_path(workspace))["SANDBOX_MODE"],
+            "fragment",
+        )
+
     def test_default_password_warning(self):
         stderr = io.StringIO()
         with contextlib.redirect_stderr(stderr):
